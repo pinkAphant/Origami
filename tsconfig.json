@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "noUncheckedIndexedAccess": true,
+    "types": ["node"],
+    "paths": {
+      "@pinkaphant/origami": ["./src/index.ts"],
+      "@pinkaphant/origami/cad": ["./src/cad/index.ts"],
+      "@pinkaphant/origami/cars": ["./src/cars/index.ts"],
+      "@pinkaphant/origami/ecs": ["./src/ecs/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "site/**/*.ts", "site/**/*.tsx"]
+}
