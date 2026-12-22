@@ -23,6 +23,7 @@ export default defineConfig({
       "@pinkaphant/origami/cars": resolve(rootDir, "src/cars/index.ts"),
       "@pinkaphant/origami/ecs": resolve(rootDir, "src/ecs/index.ts"),
       "@pinkaphant/origami": resolve(rootDir, "src/index.ts"),
+      "@khr3/c12": resolve(rootDir, "../khr3/packages/c12/src/index.ts"),
       "@khr3/roads": resolve(rootDir, "../khr3/packages/roads/src/index.ts"),
       "@khr3/world": resolve(rootDir, "../khr3/packages/world/src/index.ts")
     }

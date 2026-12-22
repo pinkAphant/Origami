@@ -1,12 +1,13 @@
 import * as THREE from "three";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CameraControls, Grid, KeyboardControls, useKeyboardControls } from "@react-three/drei";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Grid, KeyboardControls, useKeyboardControls } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import { Physics, useRapier } from "@react-three/rapier";
 import { Ecctrl, type EcctrlHandle } from "@pinkaphant/ecctrl";
+import type { EcctrlCameraControlsHandle } from "@pinkaphant/ecctrl/camera";
 import { TimeControl } from "@pinkaphant/ecctrl/time";
 import type { World } from "koota";
-import { CAR_PRESETS } from "../cars/index.ts";
+import { CAR_MAKES, packCarGene } from "../cars/index.ts";
 import {
   OrigamiCarRig,
   type OrigamiCarRigHandle,
@@ -16,6 +17,11 @@ import { OrigamiProvingGround } from "./OrigamiProvingGround.tsx";
 import { origamiActions } from "./traits.ts";
 
 export type ControllerTargetId = "character" | "primary" | "pickup";
+
+// Loaded on demand because ecctrl/camera imports CameraControlsImpl from drei, which Node ESM cannot resolve.
+const EcctrlCameraControls = lazy(async () => ({
+  default: (await import("@pinkaphant/ecctrl/camera")).EcctrlCameraControls,
+}));
 
 export const ORIGAMI_KEYBOARD_MAP = [
   { name: "W", keys: ["KeyW", "ArrowUp"] },
@@ -66,7 +72,7 @@ function InnerControllerLoop({
   const actions = useMemo(() => origamiActions(ecsWorld), [ecsWorld]);
   const [subscribeKeys, getKeys] = useKeyboardControls();
 
-  const cameraControlsRef = useRef<React.ComponentRef<typeof CameraControls> | null>(null);
+  const cameraControlsRef = useRef<EcctrlCameraControlsHandle | null>(null);
   const characterRef = useRef<EcctrlHandle | null>(null);
   const primaryCarRef = useRef<OrigamiCarRigHandle | null>(null);
   const pickupCarRef = useRef<OrigamiCarRigHandle | null>(null);
@@ -75,7 +81,7 @@ function InnerControllerLoop({
   const [charSpawnRot, setCharSpawnRot] = useState<[number, number, number]>([0, 0, 0]);
   const nearVehiclesRef = useRef<Map<ControllerTargetId, string>>(new Map());
 
-  const pickupGene = CAR_PRESETS[1]!.gene;
+  const pickupGene = useMemo(() => packCarGene(CAR_MAKES["trophy-truck"]!.base), []);
 
   useEffect(() => {
     actions.spawnVehicle({
@@ -303,21 +309,23 @@ function InnerControllerLoop({
         THREE.MathUtils.lerp(camUp.y, cameraUp.y, 0.12),
         THREE.MathUtils.lerp(camUp.z, cameraUp.z, 0.12),
       );
-      cameraControlsRef.current.updateCameraUp();
+      cameraControlsRef.current.setUp(camUp);
     }
   });
 
   return (
     <>
-      <CameraControls
-        ref={cameraControlsRef}
-        makeDefault
-        minPolarAngle={0.15}
-        maxPolarAngle={Math.PI * 0.49}
-        minDistance={2.4}
-        maxDistance={22}
-        smoothTime={0.12}
-      />
+      <Suspense fallback={null}>
+        <EcctrlCameraControls
+          ref={cameraControlsRef}
+          makeDefault
+          minPolarAngle={0.15}
+          maxPolarAngle={Math.PI * 0.49}
+          minDistance={2.4}
+          maxDistance={22}
+          smoothTime={0.12}
+        />
+      </Suspense>
 
       {/* Walking Ecctrl Driver Character when on foot */}
       {activeController === "character" && (
@@ -417,10 +425,10 @@ export function OrigamiEngineExperience(props: OrigamiEngineExperienceProps) {
 
       <Physics paused timeStep="vary" debug={props.physicsDebug ?? false} gravity={[0, -9.81, 0]}>
         <RapierSolverTuning />
-        <TimeControl maxDelta={1 / 30} />
         <KeyboardControls map={ORIGAMI_KEYBOARD_MAP}>
           <InnerControllerLoop {...props} />
         </KeyboardControls>
+        <TimeControl maxDelta={1 / 30} />
       </Physics>
     </>
   );

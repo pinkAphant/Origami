@@ -2,15 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import {
+  CAR_MAKE_IDS,
   CAR_PRESETS,
   FOLDING_CUBE_NET,
   analyzeManifold,
   compileOrigamiCar,
   compileOrigamiNet,
   createOrigamiWorld,
+  exportOrigamiNetGlb,
   exportOrigamiVehicleGlb,
   formatCarGene,
-  isPointInsideConvexSolid,
+  makeCarGene,
+  makeLineup,
   origamiActions,
   packCarGene,
   parseCarGene,
@@ -20,7 +23,9 @@ import {
   VehicleGeneTrait,
 } from "../dist/index.js";
 
-test("FOLDING_CUBE_NET folds from flat 2D cross into exact watertight 1 m^3 cube", () => {
+const KHR_IMPLICIT_TYPES = new Set(["box", "sphere", "cylinder", "capsule", "plane"]);
+
+test("FOLDING_CUBE_NET folds into exact watertight 1 m^3 cube and exports valid KHR_implicit_shapes .glb", async () => {
   const flat = compileOrigamiNet(FOLDING_CUBE_NET, 0);
   const flatDiag = analyzeManifold(flat.weldedShell);
   assert.equal(flatDiag.watertight, false);
@@ -42,31 +47,54 @@ test("FOLDING_CUBE_NET folds from flat 2D cross into exact watertight 1 m^3 cube
   assert.ok(Math.abs(diag.signedVolume - 1.0) < 1e-4);
   for (const p of folded.panels) p.geometry.dispose();
   folded.weldedShell.dispose();
+
+  const netGlb = await exportOrigamiNetGlb(FOLDING_CUBE_NET, 1);
+  const netCheck = validateKhrGlb(netGlb);
+  assert.equal(netCheck.valid, true, `FOLDING_CUBE_NET GLB issues: ${netCheck.issues.join(", ")}`);
 });
 
-test("32-bit Kolmogorov Car Gene packs and unpacks deterministically", () => {
-  for (const preset of CAR_PRESETS) {
-    const unpacked = unpackCarGene(preset.gene);
-    const repacked = packCarGene(unpacked);
-    assert.equal(repacked, preset.gene);
-    assert.equal(parseCarGene(formatCarGene(preset.gene)), preset.gene);
+test("All 16 parametric CAR_MAKES, extreme knob combinations, and 32-bit genes compile deterministically", () => {
+  assert.equal(CAR_MAKE_IDS.length, 16);
+  for (const makeId of CAR_MAKE_IDS) {
+    const low = makeCarGene(makeId, { knobs: { size: 0, sport: 0, offroad: 0, luxury: 0 } });
+    const high = makeCarGene(makeId, { knobs: { size: 1, sport: 1, offroad: 1, luxury: 1 } });
+    assert.equal(packCarGene(unpackCarGene(low)), low);
+    assert.equal(packCarGene(unpackCarGene(high)), high);
   }
+  const lineupA = makeLineup(42, 16);
+  const lineupB = makeLineup(42, 16);
+  assert.deepEqual(lineupA, lineupB);
+
   for (let s = 1; s <= 32; s++) {
     const raw = randomCarGene(s * 9973);
     const spec = unpackCarGene(raw);
     const canonical = packCarGene(spec);
+    assert.equal(parseCarGene(formatCarGene(canonical)), canonical);
     assert.deepEqual(unpackCarGene(canonical), spec);
-    assert.equal(packCarGene(unpackCarGene(canonical)), canonical);
   }
 });
 
-test("All CAR_PRESETS compile watertight 2-manifolds, hollow cabins, exact ShapeCastWheel equilibrium, and valid KHR .glb", async () => {
+test("All 17 CAR_PRESETS use pure KHR_implicit_shapes + KHR triggers, hollow cabins/arches, and valid KHR .glb", async () => {
+  assert.equal(CAR_PRESETS.length, 17);
   for (const preset of CAR_PRESETS) {
     const bundle = compileOrigamiCar(preset.gene);
     assert.equal(bundle.bodies.length, 7);
     assert.equal(bundle.wheels.length, 4);
+    assert.equal(bundle.triggers.length, 1);
+    assert.equal(bundle.triggers[0].shape.type, "cylinder");
 
-    // Every mesh in the compiled vehicle must be an outward-wound watertight 2-manifold
+    // Every collider across Chassis + all 6 breakaway panels must be a pure Khronos `KHR_implicit_shapes` primitive
+    for (const body of bundle.bodies) {
+      assert.ok(body.colliders.length >= 1, `${preset.id}:${body.nodeName} must have KHR colliders`);
+      for (const col of body.colliders) {
+        assert.ok(
+          KHR_IMPLICIT_TYPES.has(col.shape.type),
+          `${preset.id}:${col.name} used ${col.shape.type} instead of KHR_implicit_shapes`,
+        );
+      }
+    }
+
+    // Every visual mesh must be an outward-wound watertight 2-manifold
     bundle.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         const diag = analyzeManifold(obj.geometry);
@@ -74,22 +102,20 @@ test("All CAR_PRESETS compile watertight 2-manifolds, hollow cabins, exact Shape
       }
     });
 
-    // Prove driver cabin seat socket is strictly hollow (not trapped inside any chassis collider hull)
-    const seatPos = bundle.sockets["Socket_DriverSeat"].position;
-    const chassisMeshes = new Map();
-    bundle.bodies[0].object.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) chassisMeshes.set(obj.name, obj.geometry);
-    });
+    // Prove driver cabin seat socket is strictly outside all chassis `KHR_implicit_shapes` `box` colliders
+    const seat = new THREE.Vector3(...bundle.sockets["Socket_DriverSeat"].position);
     for (const col of bundle.bodies[0].colliders) {
-      if (col.shape.type === "convexHull") {
-        const geo = chassisMeshes.get(col.shape.meshNodeName);
-        if (geo) {
-          assert.equal(
-            isPointInsideConvexSolid(geo, seatPos),
-            false,
-            `${preset.id} cabin seat must not be inside ${col.name}`,
-          );
-        }
+      if (col.shape.type === "box") {
+        const q = new THREE.Quaternion(...col.localQuaternion).invert();
+        const rel = seat
+          .clone()
+          .sub(new THREE.Vector3(...col.localPosition))
+          .applyQuaternion(q);
+        const inside =
+          Math.abs(rel.x) < col.shape.size[0] * 0.5 &&
+          Math.abs(rel.y) < col.shape.size[1] * 0.5 &&
+          Math.abs(rel.z) < col.shape.size[2] * 0.5;
+        assert.equal(inside, false, `${preset.id} seat trapped inside KHR box ${col.name}`);
       }
     }
 
@@ -105,7 +131,7 @@ test("All CAR_PRESETS compile watertight 2-manifolds, hollow cabins, exact Shape
       );
     }
 
-    // Validate binary glTF 2.0 KHR_physics_rigid_bodies export
+    // Validate binary glTF 2.0 `KHR_physics_rigid_bodies` + `KHR_implicit_shapes` export
     const glb = await exportOrigamiVehicleGlb(bundle);
     const validation = validateKhrGlb(glb);
     assert.equal(validation.valid, true, `${preset.id} KHR GLB issues: ${validation.issues.join(", ")}`);
@@ -118,7 +144,7 @@ test("Koota ECS world spawns vehicle and panel entities cleanly", () => {
   const world = createOrigamiWorld();
   const actions = origamiActions(world);
   actions.spawnVehicle({
-    vehicleId: "hero",
+    vehicleId: "primary",
     gene: CAR_PRESETS[0].gene,
     panelRoles: ["hood", "door_fl", "door_fr"],
   });
@@ -127,14 +153,14 @@ test("Koota ECS world spawns vehicle and panel entities cleanly", () => {
   assert.equal(vehicles[0].get(VehicleGeneTrait).gene, CAR_PRESETS[0].gene);
 });
 
-test("Rapier WASM: locked hinges exhibit zero wobble under hard driving and open outward when unlatched", async () => {
+test("Rapier WASM: KHR_implicit_shapes panels stay locked under hard driving and swing outward when opened", async () => {
   const { default: RAPIER } = await import("@dimforge/rapier3d-compat");
   await RAPIER.init({});
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.numSolverIterations = 8;
 
-  // Test pickup preset so drop-down tailgate (-X) + outward doors + hood are all verified
-  const bundle = compileOrigamiCar(CAR_PRESETS[1].gene);
+  const pickupGene = makeCarGene("pickup");
+  const bundle = compileOrigamiCar(pickupGene);
   const chassisSpec = bundle.bodies[0];
   const chassisRb = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(0, 1, 0));
   world.createCollider(RAPIER.ColliderDesc.cuboid(0.8, 0.2, 2.0).setMass(chassisSpec.massKg), chassisRb);
@@ -148,9 +174,20 @@ test("Rapier WASM: locked hinges exhibit zero wobble under hard driving and open
         pSpec.localPosition[2],
       ),
     );
-    const colShape = pSpec.colliders[0].shape;
-    assert.equal(colShape.type, "convexHull");
-    const colDesc = RAPIER.ColliderDesc.convexHull(colShape.vertices)
+    const col = pSpec.colliders[0];
+    assert.equal(col.shape.type, "box");
+    const colDesc = RAPIER.ColliderDesc.cuboid(
+      col.shape.size[0] * 0.5,
+      col.shape.size[1] * 0.5,
+      col.shape.size[2] * 0.5,
+    )
+      .setTranslation(col.localPosition[0], col.localPosition[1], col.localPosition[2])
+      .setRotation({
+        x: col.localQuaternion[0],
+        y: col.localQuaternion[1],
+        z: col.localQuaternion[2],
+        w: col.localQuaternion[3],
+      })
       .setMass(pSpec.massKg)
       .setCollisionGroups((0x0002 << 16) | 0x0001);
     world.createCollider(colDesc, rb);
@@ -176,7 +213,6 @@ test("Rapier WASM: locked hinges exhibit zero wobble under hard driving and open
     panelRecords.push({ pSpec, rb, joint: fixedJoint, anchorA, anchorB });
   }
 
-  // Apply aggressive acceleration + lateral turn + yaw impulses across 90 frames while hinges are locked
   for (let step = 0; step < 90; step++) {
     chassisRb.applyImpulse({ x: 180, y: 170, z: 420 }, true);
     chassisRb.applyTorqueImpulse({ x: 15, y: 95, z: -20 }, true);
@@ -195,7 +231,6 @@ test("Rapier WASM: locked hinges exhibit zero wobble under hard driving and open
     );
   }
 
-  // Unlock revolute hinges and verify anatomically outward/upward opening directions
   chassisRb.setLinvel({ x: 0, y: 0, z: 0 }, true);
   chassisRb.setAngvel({ x: 0, y: 0, z: 0 }, true);
   chassisRb.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);

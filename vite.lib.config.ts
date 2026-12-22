@@ -8,6 +8,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      "@khr3/c12": resolve(rootDir, "../khr3/packages/c12/src/index.ts"),
       "@khr3/roads": resolve(rootDir, "../khr3/packages/roads/src/index.ts"),
       "@khr3/world": resolve(rootDir, "../khr3/packages/world/src/index.ts")
     }

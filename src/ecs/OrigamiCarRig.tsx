@@ -10,11 +10,7 @@ import React, {
 } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
-  ConvexHullCollider,
-  CuboidCollider,
-  CylinderCollider,
   RigidBody,
-  interactionGroups,
   useRapier,
   type ContactForcePayload,
   type RapierRigidBody,
@@ -28,6 +24,7 @@ import {
 } from "@pinkaphant/ecctrl/vehicle";
 import type { OrigamiRigidBodySpec, OrigamiVehicleBundle, Vec3 } from "../cad/index.ts";
 import { compileOrigamiCar } from "../cars/index.ts";
+import { KhrShapeCollider } from "./KhrShapeCollider.tsx";
 
 export interface OrigamiVehicleTelemetrySnapshot {
   readonly vehicleId: string;
@@ -65,17 +62,15 @@ export interface OrigamiCarRigProps {
   readonly onTelemetry?: (telemetry: OrigamiVehicleTelemetrySnapshot) => void;
 }
 
-/**
- * Attached panels belong to collision group 1 and filter against group 0 only:
- * - Default world colliders (terrain, roads, ramps, crates, character, other cars) are in all groups (0..15),
- *   so attached panels collide normally with the entire environment.
- * - Sibling attached panels on the vehicle are only in group 1, so adjacent 0mm sheet-metal seams
- *   never rub, buzz, or self-unlatch against one another.
- */
-const ATTACHED_PANEL_COLLISION_GROUPS = interactionGroups([1], [0]);
-const DETACHED_PANEL_COLLISION_GROUPS = interactionGroups([0, 1], [0, 1]);
-
 type PanelHingeMode = "locked" | "opening" | "open_locked" | "closing" | "unlatched" | "broken";
+
+const HEADLIGHT_AIM_QUAT = (() => {
+  const q = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 0, -1),
+    new THREE.Vector3(0, -0.04, 1).normalize(),
+  );
+  return [q.x, q.y, q.z, q.w] as [number, number, number, number];
+})();
 
 function alignChildBodyToChassisPose(
   chassisBody: RapierRigidBody,
@@ -156,7 +151,6 @@ function BreakawayPanelBody({
     return Math.abs(lim[0]) > Math.abs(lim[1]) ? lim[0] * 0.9 : lim[1] * 0.9;
   }, [spec.joint?.limits]);
 
-  // Compute initial spawn transform from LIVE chassis pose if available so frame-0 error is 0.000m
   const initialTransform = useMemo(() => {
     const liveChassis = vehicleRef.current?.body ?? null;
     const basePos = liveChassis
@@ -277,7 +271,6 @@ function BreakawayPanelBody({
     onBreak(spec.nodeName);
   }, [onBreak, removeActiveJoint, spec.nodeName]);
 
-  // Mount initial locked joint (or open revolute joint if spawned with doorsOpen=true)
   useEffect(() => {
     setIsBroken(false);
     const jSpec = spec.joint;
@@ -299,7 +292,6 @@ function BreakawayPanelBody({
         modeRef.current = "opening";
       }
     } else {
-      // Hard-lock all 6 DOFs when closed so hinges have zero wobble during driving
       mountLockedFixedJoint(chassisBody, childBody);
     }
 
@@ -318,7 +310,6 @@ function BreakawayPanelBody({
     vehicleRef,
   ]);
 
-  // Transition between locked-closed and revolute-open when `doorsOpen` toggles
   useEffect(() => {
     const jSpec = spec.joint;
     if (!jSpec || jSpec.kind !== "revolute" || modeRef.current === "broken") return;
@@ -351,7 +342,6 @@ function BreakawayPanelBody({
     }
   }, [doorsOpen, ensureRevoluteJoint, openTargetAngle, spec.joint, vehicleRef]);
 
-  // Latch hinges shut on arrival at 0 rad, and lock open prop-rod/check-strap detent on arrival at openTargetAngle
   const tmpChassisQ = useMemo(() => new THREE.Quaternion(), []);
   const tmpChildQ = useMemo(() => new THREE.Quaternion(), []);
   const tmpRelQ = useMemo(() => new THREE.Quaternion(), []);
@@ -381,13 +371,11 @@ function BreakawayPanelBody({
     if (mode === "opening" && Math.abs(currAngle - openTargetAngle) < 0.025) {
       const joint = jointRef.current;
       if (joint && joint.isValid() && joint instanceof rapier.RevoluteImpulseJoint) {
-        // Lock open prop-rod / door-check detent so open panels hold steady without flapping
         joint.setLimits(openTargetAngle - 0.004, openTargetAngle + 0.004);
         joint.configureMotorPosition(openTargetAngle, 0, 0);
         modeRef.current = "open_locked";
       }
     } else if (mode === "closing" && Math.abs(currAngle) < 0.03) {
-      // Striker latch engages: snap flush and swap back to 6-DOF FixedImpulseJoint
       mountLockedFixedJoint(chassisBody, childBody);
     }
   });
@@ -404,7 +392,6 @@ function BreakawayPanelBody({
         impulseNs >= spec.joint.latchImpulseNs &&
         modeRef.current === "locked"
       ) {
-        // High-energy crash popped the striker latch: unlock revolute hinge with pure friction damping
         const chassisBody = vehicleRef.current?.body ?? null;
         const childBody = panelBodyRef.current;
         if (chassisBody && childBody) {
@@ -421,7 +408,7 @@ function BreakawayPanelBody({
     [detachJoint, ensureRevoluteJoint, paused, spec.joint, vehicleRef, world],
   );
 
-  const hullCollider = spec.colliders[0];
+  const partMassEach = spec.massKg / Math.max(1, spec.colliders.length);
 
   return (
     <RigidBody
@@ -436,18 +423,20 @@ function BreakawayPanelBody({
       userData={{ ecctrl: { excludeVehicleRay: true } }}
     >
       <primitive object={visualClone} />
-      {hullCollider && hullCollider.shape.type === "convexHull" && (
-        <ConvexHullCollider
-          args={[hullCollider.shape.vertices]}
-          mass={spec.massKg}
-          friction={hullCollider.friction}
-          restitution={hullCollider.restitution}
-          collisionGroups={
-            isBroken ? DETACHED_PANEL_COLLISION_GROUPS : ATTACHED_PANEL_COLLISION_GROUPS
-          }
+      {spec.colliders.map((col) => (
+        <KhrShapeCollider
+          key={col.name}
+          name={col.name}
+          shape={col.shape}
+          localPosition={col.localPosition}
+          localQuaternion={col.localQuaternion}
+          mass={partMassEach}
+          friction={col.friction}
+          restitution={col.restitution}
+          {...(!isBroken && col.collisionFilter ? { collisionFilter: col.collisionFilter } : {})}
           onContactForce={handleContactForce}
         />
-      )}
+      ))}
     </RigidBody>
   );
 }
@@ -470,7 +459,6 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
     },
     ref,
   ) {
-    const { world } = useRapier();
     const vehicleRef = useRef<EcctrlVehicleHandle | null>(null);
     const [internalDoorsOpen, setInternalDoorsOpen] = useState(false);
     const [panelEpoch, setPanelEpoch] = useState(0);
@@ -500,7 +488,6 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
       [rotationY],
     );
 
-    // Build chassis visual subtree without static Wheel_* export nodes (ShapeCastWheel animates live wheels)
     const chassisVisual = useMemo(() => {
       const root = new THREE.Group();
       root.name = "ChassisVisualLive";
@@ -511,7 +498,6 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
           root.add(child.clone(true));
         }
       }
-      // When unfolding in CAD preview mode (foldProgress < 0.98), display unfolded panels directly on chassis
       if (!isFoldedPhysics) {
         for (let i = 1; i < bundle.bodies.length; i++) {
           const panel = bundle.bodies[i]!;
@@ -527,12 +513,17 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
     );
 
     const chassisBodySpec = bundle.bodies[0]!;
-    const articulatedSpecs = useMemo(
-      () => bundle.bodies.slice(1),
-      [bundle],
-    );
+    const articulatedSpecs = useMemo(() => bundle.bodies.slice(1), [bundle]);
+    const driverSeatPos = bundle.sockets["Socket_DriverSeat"]?.position ?? [0.35, 0.55, 0];
+    const headlightSockets = useMemo(() => {
+      const list: { name: string; pos: [number, number, number] }[] = [];
+      for (const key of ["Socket_Headlight_L", "Socket_Headlight_R"] as const) {
+        const s = bundle.sockets[key];
+        if (s) list.push({ name: key, pos: [s.position[0], s.position[1], s.position[2]] });
+      }
+      return list;
+    }, [bundle]);
 
-    // Detect when EcctrlVehicle's RapierRigidBody is ready so child breakaway joints attach deterministically
     useEffect(() => {
       setDetachedSet(new Set());
       setChassisMounted(Boolean(vehicleRef.current?.body));
@@ -627,6 +618,12 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
       }
     });
 
+    const attachSpotTarget = useCallback((parent: THREE.SpotLight, self: THREE.Object3D) => {
+      parent.target = self;
+      parent.add(self);
+      return () => parent.remove(self);
+    }, []);
+
     return (
       <>
         <EcctrlVehicle
@@ -642,50 +639,53 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
         >
           <primitive object={chassisVisual} />
 
-          {/* Compound hollow-cabin & hollow-bed chassis colliders */}
-          {chassisBodySpec.colliders.map((col) => {
-            if (col.shape.type === "box") {
-              return (
-                <CuboidCollider
-                  key={col.name}
-                  args={[
-                    col.shape.size[0] * 0.5,
-                    col.shape.size[1] * 0.5,
-                    col.shape.size[2] * 0.5,
-                  ]}
-                  position={[col.localPosition[0], col.localPosition[1], col.localPosition[2]]}
-                  quaternion={[
-                    col.localQuaternion[0],
-                    col.localQuaternion[1],
-                    col.localQuaternion[2],
-                    col.localQuaternion[3],
-                  ]}
-                  mass={chassisBodySpec.massKg}
-                  friction={col.friction}
-                  restitution={col.restitution}
-                />
-              );
-            }
-            if (col.shape.type === "convexHull") {
-              return (
-                <ConvexHullCollider
-                  key={col.name}
-                  args={[col.shape.vertices]}
-                  position={[col.localPosition[0], col.localPosition[1], col.localPosition[2]]}
-                  quaternion={[
-                    col.localQuaternion[0],
-                    col.localQuaternion[1],
-                    col.localQuaternion[2],
-                    col.localQuaternion[3],
-                  ]}
-                  density={0}
-                  friction={col.friction}
-                  restitution={col.restitution}
-                />
-              );
-            }
-            return null;
-          })}
+          {/* Seated driver figure inside hollow cabin when vehicle is actively piloted */}
+          {active && (
+            <group position={[driverSeatPos[0], driverSeatPos[1] + 0.14, driverSeatPos[2]]}>
+              <mesh castShadow>
+                <capsuleGeometry args={[0.15, 0.28, 6, 10]} />
+                <meshPhysicalMaterial color={0x38bdf8} roughness={0.35} metalness={0.18} flatShading />
+              </mesh>
+              <mesh castShadow position={[0, 0.28, 0.03]}>
+                <sphereGeometry args={[0.12, 12, 10]} />
+                <meshStandardMaterial color={0x0f172a} roughness={0.22} metalness={0.55} />
+              </mesh>
+            </group>
+          )}
+
+          {/* Runtime headlight beams mounted on canonical KHR sockets */}
+          {active &&
+            headlightSockets.map((hl) => (
+              <spotLight
+                key={hl.name}
+                name={hl.name}
+                color={0xfff6e5}
+                intensity={14}
+                distance={42}
+                angle={0.34}
+                penumbra={0.65}
+                decay={1.6}
+                position={hl.pos}
+                quaternion={HEADLIGHT_AIM_QUAT}
+              >
+                <object3D name={`${hl.name}_Target`} position={[0, 0, -1]} attach={attachSpotTarget} />
+              </spotLight>
+            ))}
+
+          {/* 100% Khronos `KHR_implicit_shapes` compound hollow-cabin & hollow-arch chassis colliders */}
+          {chassisBodySpec.colliders.map((col, idx) => (
+            <KhrShapeCollider
+              key={col.name}
+              name={col.name}
+              shape={col.shape}
+              localPosition={col.localPosition}
+              localQuaternion={col.localQuaternion}
+              {...(idx === 0 ? { mass: chassisBodySpec.massKg } : { density: 0 })}
+              friction={col.friction}
+              restitution={col.restitution}
+              {...(col.collisionFilter ? { collisionFilter: col.collisionFilter } : {})}
+            />
+          ))}
 
           {/* 4 Exact Static-Equilibrium ShapeCastWheels */}
           {bundle.wheels.map((w, idx) => (
@@ -715,26 +715,31 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
             </ShapeCastWheel>
           ))}
 
-          {/* Interactive Ecctrl character enter/exit proximity sensor */}
-          <CylinderCollider
-            sensor
-            args={[0.95, 2.1]}
-            position={[0, 0.95, 0]}
-            mass={0}
-            onIntersectionEnter={(e) => {
-              if (e.colliderObject?.name === "character-capsule-collider") {
-                onAccessSensorChange?.(vehicleId, `${bundle.archetype} (${bundle.geneHex})`, true);
-              }
-            }}
-            onIntersectionExit={(e) => {
-              if (e.colliderObject?.name === "character-capsule-collider") {
-                onAccessSensorChange?.(vehicleId, `${bundle.archetype} (${bundle.geneHex})`, false);
-              }
-            }}
-          />
+          {/* Spec-native `KHR_physics_rigid_bodies` `trigger` volumes (`Trigger_DriverAccess`) */}
+          {bundle.triggers.map((trig) => (
+            <KhrShapeCollider
+              key={trig.name}
+              name={trig.name}
+              shape={trig.shape}
+              localPosition={trig.localPosition}
+              localQuaternion={trig.localQuaternion}
+              sensor
+              {...(trig.collisionFilter ? { collisionFilter: trig.collisionFilter } : {})}
+              onIntersectionEnter={(e) => {
+                if (e.colliderObject?.name === "character-capsule-collider") {
+                  onAccessSensorChange?.(vehicleId, `${bundle.archetype} (${bundle.geneHex})`, true);
+                }
+              }}
+              onIntersectionExit={(e) => {
+                if (e.colliderObject?.name === "character-capsule-collider") {
+                  onAccessSensorChange?.(vehicleId, `${bundle.archetype} (${bundle.geneHex})`, false);
+                }
+              }}
+            />
+          ))}
         </EcctrlVehicle>
 
-        {/* 6 Articulated KHR_physics_rigid_bodies breakaway panels */}
+        {/* 6 Articulated KHR_physics_rigid_bodies + KHR_implicit_shapes breakaway panels */}
         {isFoldedPhysics &&
           chassisMounted &&
           articulatedSpecs.map((panelSpec) => (

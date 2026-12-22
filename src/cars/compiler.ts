@@ -1,15 +1,20 @@
 import * as THREE from "three";
+import type { KhrCollisionFilter } from "@khr3/core";
 import {
   buildWheelPuck,
   extrudePolygon3D,
   makeAxleLathe,
   makeBoxColliderPart,
   makeChamferBox,
-  makeConvexMeshColliderPart,
+  makeCylinderColliderPart,
+  makeSegmentCapsuleColliderPart,
+  makeSheetBoxColliderPart,
   makeSheetPanel,
+  makeTriggerPart,
   type OrigamiColliderPart,
   type OrigamiRigidBodySpec,
   type OrigamiSocket,
+  type OrigamiTriggerSpec,
   type OrigamiVehicleBundle,
   type OrigamiWheelAnchor,
   type Quat,
@@ -33,6 +38,15 @@ export interface CompileCarOptions {
 
 const ID_QUAT: Quat = [0, 0, 0, 1];
 const GRAVITY_MPS2 = 9.81;
+
+/**
+ * `KHR_physics_rigid_bodies` collisionFilter preventing adjacent 0 mm breakaway sheet-metal panels
+ * on the same vehicle from colliding across panel seams while colliding normally with the world.
+ */
+export const VEHICLE_PANEL_KHR_FILTER: KhrCollisionFilter = {
+  collisionSystems: ["vehicle_panel"],
+  notCollideWithSystems: ["vehicle_panel"],
+};
 
 const HARLEQUIN_COLORS: Record<string, number> = {
   floor: 0x334155,
@@ -92,7 +106,12 @@ function rotatePointAroundAxis(point: Vec3, origin: Vec3, axis: Vec3, angleRad: 
   return [origin[0] + v.x, origin[1] + v.y, origin[2] + v.z];
 }
 
-function rotateGeometryAroundAxis(geo: THREE.BufferGeometry, origin: Vec3, axis: Vec3, angleRad: number): THREE.BufferGeometry {
+function rotateGeometryAroundAxis(
+  geo: THREE.BufferGeometry,
+  origin: Vec3,
+  axis: Vec3,
+  angleRad: number,
+): THREE.BufferGeometry {
   if (Math.abs(angleRad) <= 1e-6) return geo;
   geo.translate(-origin[0], -origin[1], -origin[2]);
   const m = new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(axis[0], axis[1], axis[2]).normalize(), angleRad);
@@ -102,10 +121,12 @@ function rotateGeometryAroundAxis(geo: THREE.BufferGeometry, origin: Vec3, axis:
 }
 
 /**
- * Stamps a side body panel in the ZY plane (`x = side * xPlane`) with a trapezoidal
- * origami wheel-arch cutout over `axleZ`, producing an exact watertight 2-manifold.
+ * Stamps a side body panel in the ZY plane with a trapezoidal wheel-arch cutout over `axleZ`
+ * AND returns analytical `KHR_implicit_shapes` `box` colliders framing the arch opening
+ * (keeping the wheel well 100% physically hollow instead of bridging across it with a convex hull).
  */
-function makeWheelArchSidePanel(params: {
+function buildWheelArchSidePanelAndKhrBoxes(params: {
+  namePrefix: string;
   side: 1 | -1;
   xOuter: number;
   wallT: number;
@@ -117,8 +138,11 @@ function makeWheelArchSidePanel(params: {
   axleZ: number;
   archRadius: number;
   archTopY: number;
-}): THREE.BufferGeometry {
+  foldPt: (pt: Vec3) => Vec3;
+  inwardOffset: Vec3;
+}): { geometry: THREE.BufferGeometry; colliders: OrigamiColliderPart[] } {
   const {
+    namePrefix,
     side,
     xOuter,
     wallT,
@@ -130,12 +154,18 @@ function makeWheelArchSidePanel(params: {
     axleZ,
     archRadius,
     archTopY,
+    foldPt,
+    inwardOffset,
   } = params;
 
   const z0 = Math.min(zRearEdge, zFrontEdge);
   const z1 = Math.max(zRearEdge, zFrontEdge);
   const yAtZ0 = zRearEdge <= zFrontEdge ? yTopRear : yTopFront;
   const yAtZ1 = zRearEdge <= zFrontEdge ? yTopFront : yTopRear;
+  const yAt = (z: number) => {
+    const u = (z - z0) / Math.max(1e-5, z1 - z0);
+    return yAtZ0 + (yAtZ1 - yAtZ0) * u;
+  };
 
   const archHalfBase = Math.min((z1 - z0) * 0.42, archRadius * 1.12);
   const archHalfTop = archHalfBase * 0.62;
@@ -148,29 +178,75 @@ function makeWheelArchSidePanel(params: {
     Math.min(yAtZ0, yAtZ1) - 0.045,
     Math.max(yBottom + 0.08, archTopY),
   );
+  const hasArch = safeArchTop > yBottom + 0.04 && aEnd - aStart > 0.16;
 
-  const contourZY: Vec2[] =
-    safeArchTop > yBottom + 0.04 && aEnd - aStart > 0.16
-      ? [
-          [z0, yBottom],
-          [aStart, yBottom],
-          [aFlat0, safeArchTop],
-          [aFlat1, safeArchTop],
-          [aEnd, yBottom],
-          [z1, yBottom],
-          [z1, yAtZ1],
-          [z0, yAtZ0],
-        ]
-      : [
-          [z0, yBottom],
-          [z1, yBottom],
-          [z1, yAtZ1],
-          [z0, yAtZ0],
-        ];
+  const contourZY: Vec2[] = hasArch
+    ? [
+        [z0, yBottom],
+        [aStart, yBottom],
+        [aFlat0, safeArchTop],
+        [aFlat1, safeArchTop],
+        [aEnd, yBottom],
+        [z1, yBottom],
+        [z1, yAtZ1],
+        [z0, yAtZ0],
+      ]
+    : [
+        [z0, yBottom],
+        [z1, yBottom],
+        [z1, yAtZ1],
+        [z0, yAtZ0],
+      ];
 
-  // Extrude inward from outer skin (`side * xOuter` toward `side * (xOuter - wallT)`)
   const xMid = side * (xOuter - wallT * 0.5);
-  return extrudePolygon3D(contourZY, [xMid, 0, 0], [0, 0, 1], [0, 1, 0], wallT, true);
+  const geometry = extrudePolygon3D(contourZY, [xMid, 0, 0], [0, 0, 1], [0, 1, 0], wallT, true);
+
+  const xPlane = side * xOuter;
+  const colliders: OrigamiColliderPart[] = [];
+  if (!hasArch) {
+    colliders.push(
+      makeSheetBoxColliderPart(
+        `${namePrefix}_full_box`,
+        [foldPt([xPlane, yBottom, z0]), foldPt([xPlane, yBottom, z1])],
+        [foldPt([xPlane, yAtZ0, z0]), foldPt([xPlane, yAtZ1, z1])],
+        inwardOffset,
+      ),
+    );
+  } else {
+    // 1. Rearward leg box [z0 .. aStart]
+    if (aStart - z0 > 0.035) {
+      colliders.push(
+        makeSheetBoxColliderPart(
+          `${namePrefix}_rear_leg_box`,
+          [foldPt([xPlane, yBottom, z0]), foldPt([xPlane, yBottom, aStart])],
+          [foldPt([xPlane, yAt(z0), z0]), foldPt([xPlane, yAt(aStart), aStart])],
+          inwardOffset,
+        ),
+      );
+    }
+    // 2. Over-arch upper bridge box [aStart .. aEnd, safeArchTop .. yTop]
+    colliders.push(
+      makeSheetBoxColliderPart(
+        `${namePrefix}_arch_bridge_box`,
+        [foldPt([xPlane, safeArchTop, aStart]), foldPt([xPlane, safeArchTop, aEnd])],
+        [foldPt([xPlane, yAt(aStart), aStart]), foldPt([xPlane, yAt(aEnd), aEnd])],
+        inwardOffset,
+      ),
+    );
+    // 3. Forward leg box [aEnd .. z1]
+    if (z1 - aEnd > 0.035) {
+      colliders.push(
+        makeSheetBoxColliderPart(
+          `${namePrefix}_front_leg_box`,
+          [foldPt([xPlane, yBottom, aEnd]), foldPt([xPlane, yBottom, z1])],
+          [foldPt([xPlane, yAt(aEnd), aEnd]), foldPt([xPlane, yAt(z1), z1])],
+          inwardOffset,
+        ),
+      );
+    }
+  }
+
+  return { geometry, colliders };
 }
 
 export function compileOrigamiCar(
@@ -261,13 +337,11 @@ export function compileOrigamiCar(
   const zRoofFront = Number((zCowl - wsRun).toFixed(3));
   const zRoofRear = Number(Math.min(zRoofFront - 0.32, zCabRear + blRun).toFixed(3));
 
-  // Flush door opening directly from cowl (`zCowl`) back to quarter/B-C pillar (`zDoorRear`) — zero gap
   const zDoorFront = zCowl;
   const zDoorRear = Number(
     Math.max(zCabRear + 0.06, zDoorFront - Math.min(1.18, (zCowl - zCabRear) * 0.84)).toFixed(3),
   );
 
-  // Place front and rear axles cleanly centered inside the front fender and rear quarter spans
   const zFrontAxle = Number(
     THREE.MathUtils.clamp(
       zFront - Math.max(wheelR * 1.48, L * 0.18),
@@ -301,25 +375,17 @@ export function compileOrigamiCar(
   const headlightMat = makeMat("headlight", 0xfefce8, { roughness: 0.15, emissive: 0xfef08a });
   const taillightMat = makeMat("taillight", 0xef4444, { roughness: 0.2, emissive: 0xdc2626 });
 
-  const addChassisMesh = (
-    name: string,
-    geo: THREE.BufferGeometry,
-    mat: THREE.Material,
-    addConvexCol = false,
-  ): THREE.Mesh => {
+  const addChassisMesh = (name: string, geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh => {
     trackGeo(geo);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = name;
     mesh.castShadow = mat !== glassMat;
     mesh.receiveShadow = true;
     chassis.add(mesh);
-    if (addConvexCol) {
-      chassisColliders.push(makeConvexMeshColliderPart(mesh));
-    }
     return mesh;
   };
 
-  // 1. Central Floor Pan Slab
+  // 1. Central Floor Pan Slab -> KHR_implicit_shapes `box`
   const floorSpanZ = L - 0.12;
   const floorCenterZ = (zFront + zRear) * 0.5;
   const floorWidth = (halfW - wallT) * 2;
@@ -336,75 +402,49 @@ export function compileOrigamiCar(
     ),
   );
 
-  // 2. Cowl Firewall Bulkhead + Closed Front Grille Fascia + Closed Rear Valance
+  // 2. Cowl Firewall Bulkhead + Front Grille Fascia + Rear Valance -> KHR_implicit_shapes `box`
   const cowlFoldAngle = -unfold * (Math.PI * 0.48);
-  const cowlTopA: Vec3 = rotatePointAroundAxis(
-    [-halfW + wallT, beltY, zCowl],
-    [0, floorY + floorT, zCowl],
-    [1, 0, 0],
-    cowlFoldAngle,
-  );
-  const cowlTopB: Vec3 = rotatePointAroundAxis(
-    [halfW - wallT, beltY, zCowl],
-    [0, floorY + floorT, zCowl],
-    [1, 0, 0],
-    cowlFoldAngle,
-  );
-  addChassisMesh(
-    "cowl_firewall",
-    makeSheetPanel(
-      [
-        [-halfW + wallT, floorY + floorT, zCowl],
-        [halfW - wallT, floorY + floorT, zCowl],
-      ],
-      [cowlTopA, cowlTopB],
-      [0, 0, -wallT],
-    ),
-    accentMat("floor"),
-    fold > 0.95,
-  );
+  const cowlRailA: [Vec3, Vec3] = [
+    [-halfW + wallT, floorY + floorT, zCowl],
+    [halfW - wallT, floorY + floorT, zCowl],
+  ];
+  const cowlRailB: [Vec3, Vec3] = [
+    rotatePointAroundAxis([-halfW + wallT, beltY, zCowl], [0, floorY + floorT, zCowl], [1, 0, 0], cowlFoldAngle),
+    rotatePointAroundAxis([halfW - wallT, beltY, zCowl], [0, floorY + floorT, zCowl], [1, 0, 0], cowlFoldAngle),
+  ];
+  addChassisMesh("cowl_firewall", makeSheetPanel(cowlRailA, cowlRailB, [0, 0, -wallT]), accentMat("floor"));
+  if (fold > 0.95) {
+    chassisColliders.push(makeSheetBoxColliderPart("cowl_firewall_box", cowlRailA, cowlRailB, [0, 0, -wallT]));
+  }
 
   if (fold > 0.92) {
-    // Front fascia / grille panel closing nose under hood
-    addChassisMesh(
-      "front_fascia",
-      makeSheetPanel(
-        [
-          [-halfW + wallT, floorY + 0.04, zFront],
-          [halfW - wallT, floorY + 0.04, zFront],
-        ],
-        [
-          [-halfW + wallT, yNose, zFront],
-          [halfW - wallT, yNose, zFront],
-        ],
-        [0, 0, -wallT],
-      ),
-      trimMat,
-      true,
-    );
-    // Lower rear valance closing tail below tailgate/trunk
-    const rearValanceTop = prop.isPickupBed ? floorY + 0.09 : yTail;
-    if (rearValanceTop > floorY + 0.05) {
-      addChassisMesh(
-        "rear_valance",
-        makeSheetPanel(
-          [
-            [-halfW + wallT, floorY + 0.04, zRear],
-            [halfW - wallT, floorY + 0.04, zRear],
-          ],
-          [
-            [-halfW + wallT, prop.isPickupBed ? floorY + 0.09 : Math.min(yTail, floorY + 0.24), zRear],
-            [halfW - wallT, prop.isPickupBed ? floorY + 0.09 : Math.min(yTail, floorY + 0.24), zRear],
-          ],
-          [0, 0, wallT],
-        ),
-        trimMat,
-        true,
-      );
+    const fasciaA: [Vec3, Vec3] = [
+      [-halfW + wallT, floorY + 0.04, zFront],
+      [halfW - wallT, floorY + 0.04, zFront],
+    ];
+    const fasciaB: [Vec3, Vec3] = [
+      [-halfW + wallT, yNose, zFront],
+      [halfW - wallT, yNose, zFront],
+    ];
+    addChassisMesh("front_fascia", makeSheetPanel(fasciaA, fasciaB, [0, 0, -wallT]), trimMat);
+    chassisColliders.push(makeSheetBoxColliderPart("front_fascia_box", fasciaA, fasciaB, [0, 0, -wallT]));
+
+    const valanceTop = prop.isPickupBed ? floorY + 0.09 : Math.min(yTail, floorY + 0.24);
+    if (valanceTop > floorY + 0.05) {
+      const valA: [Vec3, Vec3] = [
+        [-halfW + wallT, floorY + 0.04, zRear],
+        [halfW - wallT, floorY + 0.04, zRear],
+      ];
+      const valB: [Vec3, Vec3] = [
+        [-halfW + wallT, valanceTop, zRear],
+        [halfW - wallT, valanceTop, zRear],
+      ];
+      addChassisMesh("rear_valance", makeSheetPanel(valA, valB, [0, 0, wallT]), trimMat);
+      chassisColliders.push(makeSheetBoxColliderPart("rear_valance_box", valA, valB, [0, 0, wallT]));
     }
   }
 
-  // 3. Rocker Sills, Stamped Wheel-Arch Fenders, Stamped Wheel-Arch Quarter/Bed Walls, and A/C Pillars
+  // 3. Rocker Sills, Hollow-Arch Fenders (`box` triads), Quarter/Bed Walls (`box` triads), and Tapered `capsule` Pillars
   const sillTopY = floorY + 0.13;
   for (const side of [1, -1] as const) {
     const tag = side > 0 ? "l" : "r";
@@ -412,62 +452,65 @@ export function compileOrigamiCar(
     const sideHingeOrigin: Vec3 = [side * (halfW - wallT), floorY, 0];
     const foldSidePt = (pt: Vec3): Vec3 =>
       rotatePointAroundAxis(pt, sideHingeOrigin, [0, 0, 1], sideFoldAngle);
+    const sideInward = rotatePointAroundAxis([-side * wallT, 0, 0], [0, 0, 0], [0, 0, 1], sideFoldAngle);
 
-    // Flush lower rocker sill (`floorY -> sillTopY`, `zDoorRear -> zDoorFront`)
+    const rockerA: [Vec3, Vec3] = [
+      foldSidePt([side * halfW, floorY, zDoorRear]),
+      foldSidePt([side * halfW, floorY, zDoorFront]),
+    ];
+    const rockerB: [Vec3, Vec3] = [
+      foldSidePt([side * halfW, sillTopY, zDoorRear]),
+      foldSidePt([side * halfW, sillTopY, zDoorFront]),
+    ];
+    addChassisMesh(`rocker_${tag}`, makeSheetPanel(rockerA, rockerB, sideInward), accentMat(`sill_${tag}`));
+    chassisColliders.push(makeSheetBoxColliderPart(`rocker_${tag}_box`, rockerA, rockerB, sideInward));
+
+    const frontFender = buildWheelArchSidePanelAndKhrBoxes({
+      namePrefix: `fender_${tag}`,
+      side,
+      xOuter: halfW,
+      wallT,
+      zRearEdge: zCowl,
+      zFrontEdge: zFront,
+      yBottom: floorY,
+      yTopRear: beltY,
+      yTopFront: yNose,
+      axleZ: zFrontAxle,
+      archRadius: wheelR,
+      archTopY: archClearTopY,
+      foldPt: foldSidePt,
+      inwardOffset: sideInward,
+    });
     addChassisMesh(
-      `rocker_${tag}`,
-      makeSheetPanel(
-        [foldSidePt([side * halfW, floorY, zDoorRear]), foldSidePt([side * halfW, floorY, zDoorFront])],
-        [foldSidePt([side * halfW, sillTopY, zDoorRear]), foldSidePt([side * halfW, sillTopY, zDoorFront])],
-        [-side * wallT, 0, 0],
-      ),
-      accentMat(`sill_${tag}`),
-      true,
+      `fender_${tag}`,
+      rotateGeometryAroundAxis(frontFender.geometry, sideHingeOrigin, [0, 0, 1], sideFoldAngle),
+      bodyMat(`fender_${tag}`),
     );
+    chassisColliders.push(...frontFender.colliders);
 
-    // Front fender stamped with trapezoidal wheel-arch cutout over zFrontAxle
-    const frontFenderGeo = rotateGeometryAroundAxis(
-      makeWheelArchSidePanel({
-        side,
-        xOuter: halfW,
-        wallT,
-        zRearEdge: zCowl,
-        zFrontEdge: zFront,
-        yBottom: floorY,
-        yTopRear: beltY,
-        yTopFront: yNose,
-        axleZ: zFrontAxle,
-        archRadius: wheelR,
-        archTopY: archClearTopY,
-      }),
-      sideHingeOrigin,
-      [0, 0, 1],
-      sideFoldAngle,
+    const rearQuarter = buildWheelArchSidePanelAndKhrBoxes({
+      namePrefix: `rear_wall_${tag}`,
+      side,
+      xOuter: halfW,
+      wallT,
+      zRearEdge: zRear,
+      zFrontEdge: zDoorRear,
+      yBottom: floorY,
+      yTopRear: yTail,
+      yTopFront: beltY,
+      axleZ: zRearAxle,
+      archRadius: wheelR,
+      archTopY: archClearTopY,
+      foldPt: foldSidePt,
+      inwardOffset: sideInward,
+    });
+    addChassisMesh(
+      `rear_wall_${tag}`,
+      rotateGeometryAroundAxis(rearQuarter.geometry, sideHingeOrigin, [0, 0, 1], sideFoldAngle),
+      bodyMat(`bed_${tag}`),
     );
-    addChassisMesh(`fender_${tag}`, frontFenderGeo, bodyMat(`fender_${tag}`), true);
+    chassisColliders.push(...rearQuarter.colliders);
 
-    // Rear quarter / pickup bed wall stamped with trapezoidal wheel-arch cutout over zRearAxle
-    const rearQuarterGeo = rotateGeometryAroundAxis(
-      makeWheelArchSidePanel({
-        side,
-        xOuter: halfW,
-        wallT,
-        zRearEdge: zRear,
-        zFrontEdge: zDoorRear,
-        yBottom: floorY,
-        yTopRear: yTail,
-        yTopFront: beltY,
-        axleZ: zRearAxle,
-        archRadius: wheelR,
-        archTopY: archClearTopY,
-      }),
-      sideHingeOrigin,
-      [0, 0, 1],
-      sideFoldAngle,
-    );
-    addChassisMesh(`rear_wall_${tag}`, rearQuarterGeo, bodyMat(`bed_${tag}`), true);
-
-    // Subtle contoured over-arch lip (only along the top brow above the cutout, never blocking the wheel)
     if (spec.fenderFlares) {
       const browY = Math.min(beltY - 0.04, archClearTopY + 0.015);
       for (const [fIdx, az] of [zFrontAxle, zRearAxle].entries()) {
@@ -483,7 +526,9 @@ export function compileOrigamiCar(
       }
     }
 
-    // A-pillar
+    // A-pillar -> KHR_implicit_shapes tapered `capsule` (`radiusBottom = 0.032 -> radiusTop = 0.024`)
+    const aBase = foldSidePt([side * (halfW - 0.02), beltY, zCowl - 0.035]);
+    const aTop = foldSidePt([side * (xRoof - 0.02), roofY, zRoofFront - 0.035]);
     addChassisMesh(
       `pillar_a_${tag}`,
       makeSheetPanel(
@@ -492,10 +537,12 @@ export function compileOrigamiCar(
         [-side * wallT, -wallT * 0.4, 0],
       ),
       bodyMat("roof"),
-      true,
     );
+    chassisColliders.push(makeSegmentCapsuleColliderPart(`pillar_a_${tag}_cap`, aBase, aTop, 0.032, 0.024));
 
-    // C-pillar
+    // C-pillar -> KHR_implicit_shapes tapered `capsule`
+    const cBase = foldSidePt([side * (halfW - 0.02), beltY, (zDoorRear + zCabRear) * 0.5]);
+    const cTop = foldSidePt([side * (xRoof - 0.02), roofY, zRoofRear + 0.04]);
     addChassisMesh(
       `pillar_c_${tag}`,
       makeSheetPanel(
@@ -504,10 +551,9 @@ export function compileOrigamiCar(
         [-side * wallT, -wallT * 0.4, 0],
       ),
       bodyMat("roof"),
-      true,
     );
+    chassisColliders.push(makeSegmentCapsuleColliderPart(`pillar_c_${tag}_cap`, cBase, cTop, 0.034, 0.025));
 
-    // Flush headlamps & taillamps
     addChassisMesh(
       `headlight_${tag}`,
       makeChamferBox([0.24, 0.075, 0.04], 0.008, [side * (halfW - 0.22), yNose - 0.075, zFront + 0.008]),
@@ -520,20 +566,21 @@ export function compileOrigamiCar(
     );
   }
 
-  // 4. Roof Panel + Windshield & Backlight Glass
+  // 4. Roof Panel (`box`) + Windshield & Backlight Glass
   const roofFoldAngle = unfold * (Math.PI * 0.62);
   const foldRoofPt = (pt: Vec3): Vec3 => rotatePointAroundAxis(pt, [0, beltY, zCowl], [1, 0, 0], roofFoldAngle);
+  const roofInward = rotatePointAroundAxis([0, -wallT, 0], [0, 0, 0], [1, 0, 0], roofFoldAngle);
 
-  addChassisMesh(
-    "roof_panel",
-    makeSheetPanel(
-      [foldRoofPt([-xRoof, roofY, zRoofRear]), foldRoofPt([xRoof, roofY, zRoofRear])],
-      [foldRoofPt([-xRoof, roofY, zRoofFront]), foldRoofPt([xRoof, roofY, zRoofFront])],
-      [0, -wallT, 0],
-    ),
-    bodyMat("roof"),
-    true,
-  );
+  const roofA: [Vec3, Vec3] = [
+    foldRoofPt([-xRoof, roofY, zRoofRear]),
+    foldRoofPt([xRoof, roofY, zRoofRear]),
+  ];
+  const roofB: [Vec3, Vec3] = [
+    foldRoofPt([-xRoof, roofY, zRoofFront]),
+    foldRoofPt([xRoof, roofY, zRoofFront]),
+  ];
+  addChassisMesh("roof_panel", makeSheetPanel(roofA, roofB, roofInward), bodyMat("roof"));
+  chassisColliders.push(makeSheetBoxColliderPart("roof_panel_box", roofA, roofB, roofInward));
 
   addChassisMesh(
     "windshield_glass",
@@ -552,22 +599,17 @@ export function compileOrigamiCar(
   );
 
   if (prop.isPickupBed) {
-    addChassisMesh(
-      "cab_backwall",
-      makeSheetPanel(
-        [
-          [-halfW + wallT, floorY + floorT, zCabRear],
-          [halfW - wallT, floorY + floorT, zCabRear],
-        ],
-        [
-          [-halfW + wallT, beltY, zCabRear],
-          [halfW - wallT, beltY, zCabRear],
-        ],
-        [0, 0, wallT],
-      ),
-      accentMat("floor"),
-      true,
-    );
+    const bwA: [Vec3, Vec3] = [
+      [-halfW + wallT, floorY + floorT, zCabRear],
+      [halfW - wallT, floorY + floorT, zCabRear],
+    ];
+    const bwB: [Vec3, Vec3] = [
+      [-halfW + wallT, beltY, zCabRear],
+      [halfW - wallT, beltY, zCabRear],
+    ];
+    addChassisMesh("cab_backwall", makeSheetPanel(bwA, bwB, [0, 0, wallT]), accentMat("floor"));
+    chassisColliders.push(makeSheetBoxColliderPart("cab_backwall_box", bwA, bwB, [0, 0, wallT]));
+
     addChassisMesh(
       "backlight_glass",
       makeSheetPanel(
@@ -578,7 +620,6 @@ export function compileOrigamiCar(
       glassMat,
     );
   } else if (prop.isThreeBoxTrunk) {
-    // 3-box sedan/coupe fixed raked rear window from roof trailing edge down to trunk deck base
     addChassisMesh(
       "backlight_glass",
       makeSheetPanel(
@@ -590,20 +631,31 @@ export function compileOrigamiCar(
     );
   }
 
-  // Optional Roof Crossbars (Bit 31)
+  // Optional Roof Crossbars (Bit 31) -> KHR_implicit_shapes `cylinder` oriented along ±X
   if (spec.roofRack && fold > 0.95) {
     const barZFront = zRoofFront - (zRoofFront - zRoofRear) * 0.24;
     const barZRear = zRoofRear + (zRoofFront - zRoofRear) * 0.24;
+    const rotZ90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    const barQuat: Quat = [rotZ90.x, rotZ90.y, rotZ90.z, rotZ90.w];
     for (const [idx, bz] of [barZFront, barZRear].entries()) {
       addChassisMesh(
         `roof_crossbar_${idx}`,
         makeChamferBox([xRoof * 1.9, 0.028, 0.055], 0.008, [0, roofY + 0.04, bz]),
         trimMat,
       );
+      chassisColliders.push(
+        makeCylinderColliderPart(
+          `roof_crossbar_${idx}_cyl`,
+          xRoof * 1.9,
+          0.02,
+          0.02,
+          [0, roofY + 0.04, bz],
+          barQuat,
+        ),
+      );
     }
   }
 
-  // Optional Rear Spoiler
   if (spec.spoiler) {
     const wingY = prop.isPickupBed ? roofY + 0.13 : yTail + 0.15;
     const wingZ = prop.isPickupBed ? zRoofRear + 0.05 : zRear + 0.14;
@@ -667,6 +719,21 @@ export function compileOrigamiCar(
   addSocket("Socket_Headlight_L", [halfW - 0.22, yNose - 0.075, zFront + 0.04]);
   addSocket("Socket_Headlight_R", [-(halfW - 0.22), yNose - 0.075, zFront + 0.04]);
 
+  // Spec-native `KHR_physics_rigid_bodies` `trigger` using `KHR_implicit_shapes` `cylinder`
+  const triggers: OrigamiTriggerSpec[] = [
+    makeTriggerPart(
+      "Trigger_DriverAccess",
+      "Chassis",
+      {
+        type: "cylinder",
+        height: 1.9,
+        radiusTop: 2.1,
+        radiusBottom: 2.1,
+      },
+      [0, 0.95, 0],
+    ),
+  ];
+
   const chassisMassKg = Math.round(prop.baseMassKg * (L / 4.2) * (W / 1.8) * 0.78);
   const bodies: OrigamiRigidBodySpec[] = [
     {
@@ -690,6 +757,7 @@ export function compileOrigamiCar(
     meshGeo: THREE.BufferGeometry;
     mat: THREE.Material;
     extraChild?: THREE.Mesh;
+    colliders: readonly OrigamiColliderPart[];
     jointKind: "revolute" | "fixed";
     axis: Vec3;
     limits: readonly [number, number] | null;
@@ -718,7 +786,6 @@ export function compileOrigamiCar(
     scene.add(group);
 
     const q: Quat = [group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w];
-    const col = makeConvexMeshColliderPart(mesh);
     const primaryAxis: 0 | 1 | 2 =
       Math.abs(cfg.axis[0]) >= Math.abs(cfg.axis[1]) && Math.abs(cfg.axis[0]) >= Math.abs(cfg.axis[2])
         ? 0
@@ -733,7 +800,7 @@ export function compileOrigamiCar(
       localPosition: cfg.pivot,
       localQuaternion: q,
       object: group,
-      colliders: [col],
+      colliders: cfg.colliders,
       joint: {
         kind: cfg.jointKind,
         connectedNodeName: "Chassis",
@@ -750,8 +817,8 @@ export function compileOrigamiCar(
                 axis: primaryAxis,
                 positionTarget: 0,
                 velocityTarget: 0,
-                stiffness: cfg.stiffness ?? 180,
-                damping: cfg.damping ?? 24,
+                stiffness: cfg.stiffness ?? 620,
+                damping: cfg.damping ?? 62,
               },
         breakImpulseNs: cfg.breakImpulseNs,
         ...(cfg.latchImpulseNs !== undefined ? { latchImpulseNs: cfg.latchImpulseNs } : {}),
@@ -759,19 +826,17 @@ export function compileOrigamiCar(
     });
   };
 
-  // 6a. Articulated Hood
+  // 6a. Articulated Hood -> KHR_implicit_shapes `box`
   const hoodPivot: Vec3 = [0, beltY, zCowl];
-  const hoodGeo = makeSheetPanel(
-    [
-      [-(halfW - wallT), 0, 0],
-      [halfW - wallT, 0, 0],
-    ],
-    [
-      [-(halfW - wallT), yNose - beltY, zFront - zCowl],
-      [halfW - wallT, yNose - beltY, zFront - zCowl],
-    ],
-    [0, -wallT, 0],
-  );
+  const hoodA: [Vec3, Vec3] = [
+    [-(halfW - wallT), 0, 0],
+    [halfW - wallT, 0, 0],
+  ];
+  const hoodB: [Vec3, Vec3] = [
+    [-(halfW - wallT), yNose - beltY, zFront - zCowl],
+    [halfW - wallT, yNose - beltY, zFront - zCowl],
+  ];
+  const hoodGeo = makeSheetPanel(hoodA, hoodB, [0, -wallT, 0]);
   const hoodQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -unfold * 0.92);
   addArticulatedPanel({
     nodeName: "hood",
@@ -781,6 +846,9 @@ export function compileOrigamiCar(
     unfoldQuat: hoodQuat,
     meshGeo: hoodGeo,
     mat: bodyMat("hood"),
+    colliders: [
+      makeSheetBoxColliderPart("hood_box", hoodA, hoodB, [0, -wallT, 0], 0.6, 0.08, VEHICLE_PANEL_KHR_FILTER),
+    ],
     jointKind: "revolute",
     axis: [1, 0, 0],
     limits: [-0.95, 0],
@@ -790,24 +858,21 @@ export function compileOrigamiCar(
     latchImpulseNs: 3500,
   });
 
-  // 6b. Articulated Flush Doors (`zDoorFront === zCowl` -> `zDoorRear`, sitting cleanly on `sillTopY`)
+  // 6b. Articulated Flush Doors -> KHR_implicit_shapes `box`
   for (const side of [1, -1] as const) {
     const nodeName = side > 0 ? "door_fl" : "door_fr";
     const doorPivot: Vec3 = [side * halfW, sillTopY, zDoorFront];
     const doorLen = zDoorFront - zDoorRear;
     const doorH = beltY - sillTopY;
-    const doorGeo = makeSheetPanel(
-      [
-        [0, 0, -doorLen],
-        [0, 0, 0],
-      ],
-      [
-        [0, doorH, -doorLen],
-        [0, doorH, 0],
-      ],
-      [-side * wallT, 0, 0],
-    );
-    // Outward swing around +Y: negative angle swings +X left door toward +X; positive swings -X right door toward -X
+    const doorA: [Vec3, Vec3] = [
+      [0, 0, -doorLen],
+      [0, 0, 0],
+    ];
+    const doorB: [Vec3, Vec3] = [
+      [0, doorH, -doorLen],
+      [0, doorH, 0],
+    ];
+    const doorGeo = makeSheetPanel(doorA, doorB, [-side * wallT, 0, 0]);
     const doorQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -side * unfold * 1.48);
     addArticulatedPanel({
       nodeName,
@@ -817,6 +882,17 @@ export function compileOrigamiCar(
       unfoldQuat: doorQuat,
       meshGeo: doorGeo,
       mat: bodyMat(nodeName),
+      colliders: [
+        makeSheetBoxColliderPart(
+          `${nodeName}_box`,
+          doorA,
+          doorB,
+          [-side * wallT, 0, 0],
+          0.6,
+          0.08,
+          VEHICLE_PANEL_KHR_FILTER,
+        ),
+      ],
       jointKind: "revolute",
       axis: [0, 1, 0],
       limits: side > 0 ? [-1.18, 0] : [0, 1.18],
@@ -827,24 +903,19 @@ export function compileOrigamiCar(
     });
   }
 
-  // 6c. Articulated Rear Gate:
-  // - Pickup / Utility: drop-down tailgate (swings rearward/down around +X via negative angle)
-  // - 3-box Sedan / Coupe: hinged horizontal trunk decklid (`zCabRear -> zRear`)
-  // - Fastback / Hatchback / Wagon / Van: liftback hatch with glazed rear window
+  // 6c. Articulated Rear Gate -> KHR_implicit_shapes `box`
   if (prop.isPickupBed) {
     const tgPivot: Vec3 = [0, floorY + 0.08, zRear];
     const tgH = yTail - (floorY + 0.08);
-    const tgGeo = makeSheetPanel(
-      [
-        [-(halfW - wallT), 0, 0],
-        [halfW - wallT, 0, 0],
-      ],
-      [
-        [-(halfW - wallT), tgH, 0],
-        [halfW - wallT, tgH, 0],
-      ],
-      [0, 0, wallT],
-    );
+    const tgA: [Vec3, Vec3] = [
+      [-(halfW - wallT), 0, 0],
+      [halfW - wallT, 0, 0],
+    ];
+    const tgB: [Vec3, Vec3] = [
+      [-(halfW - wallT), tgH, 0],
+      [halfW - wallT, tgH, 0],
+    ];
+    const tgGeo = makeSheetPanel(tgA, tgB, [0, 0, wallT]);
     const tgQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -unfold * (Math.PI * 0.5));
     addArticulatedPanel({
       nodeName: "rear_gate",
@@ -854,6 +925,9 @@ export function compileOrigamiCar(
       unfoldQuat: tgQuat,
       meshGeo: tgGeo,
       mat: bodyMat("rear_gate"),
+      colliders: [
+        makeSheetBoxColliderPart("rear_gate_box", tgA, tgB, [0, 0, wallT], 0.6, 0.08, VEHICLE_PANEL_KHR_FILTER),
+      ],
       jointKind: "revolute",
       axis: [1, 0, 0],
       limits: [-1.57, 0],
@@ -864,17 +938,15 @@ export function compileOrigamiCar(
     });
   } else if (prop.isThreeBoxTrunk) {
     const trunkPivot: Vec3 = [0, beltY, zCabRear];
-    const trunkGeo = makeSheetPanel(
-      [
-        [-(halfW - wallT), 0, 0],
-        [halfW - wallT, 0, 0],
-      ],
-      [
-        [-(halfW - wallT), yTail - beltY, zRear - zCabRear],
-        [halfW - wallT, yTail - beltY, zRear - zCabRear],
-      ],
-      [0, -wallT, 0],
-    );
+    const trA: [Vec3, Vec3] = [
+      [-(halfW - wallT), 0, 0],
+      [halfW - wallT, 0, 0],
+    ];
+    const trB: [Vec3, Vec3] = [
+      [-(halfW - wallT), yTail - beltY, zRear - zCabRear],
+      [halfW - wallT, yTail - beltY, zRear - zCabRear],
+    ];
+    const trunkGeo = makeSheetPanel(trA, trB, [0, -wallT, 0]);
     const trunkQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), unfold * 1.02);
     addArticulatedPanel({
       nodeName: "rear_gate",
@@ -884,6 +956,9 @@ export function compileOrigamiCar(
       unfoldQuat: trunkQuat,
       meshGeo: trunkGeo,
       mat: bodyMat("rear_gate"),
+      colliders: [
+        makeSheetBoxColliderPart("rear_gate_box", trA, trB, [0, -wallT, 0], 0.6, 0.08, VEHICLE_PANEL_KHR_FILTER),
+      ],
       jointKind: "revolute",
       axis: [1, 0, 0],
       limits: [0, 1.05],
@@ -896,30 +971,25 @@ export function compileOrigamiCar(
     const hatchPivot: Vec3 = [0, roofY, zRoofRear];
     const dy = yTail - roofY;
     const dz = zRear - zRoofRear;
-    // Lower deck portion of hatch + glazed upper window pane
     const splitT = 0.58;
-    const hatchMetalGeo = makeSheetPanel(
-      [
-        [-(halfW - wallT), dy * splitT, dz * splitT],
-        [halfW - wallT, dy * splitT, dz * splitT],
-      ],
-      [
-        [-(halfW - wallT), dy, dz],
-        [halfW - wallT, dy, dz],
-      ],
-      [0, -wallT, 0],
-    );
-    const hatchGlassGeo = makeSheetPanel(
-      [
-        [-(xRoof - 0.05), -0.01, -0.01],
-        [xRoof - 0.05, -0.01, -0.01],
-      ],
-      [
-        [-(halfW - 0.06), dy * splitT, dz * splitT],
-        [halfW - 0.06, dy * splitT, dz * splitT],
-      ],
-      [0, -0.012, 0],
-    );
+    const hmA: [Vec3, Vec3] = [
+      [-(halfW - wallT), dy * splitT, dz * splitT],
+      [halfW - wallT, dy * splitT, dz * splitT],
+    ];
+    const hmB: [Vec3, Vec3] = [
+      [-(halfW - wallT), dy, dz],
+      [halfW - wallT, dy, dz],
+    ];
+    const hgA: [Vec3, Vec3] = [
+      [-(xRoof - 0.05), -0.01, -0.01],
+      [xRoof - 0.05, -0.01, -0.01],
+    ];
+    const hgB: [Vec3, Vec3] = [
+      [-(halfW - 0.06), dy * splitT, dz * splitT],
+      [halfW - 0.06, dy * splitT, dz * splitT],
+    ];
+    const hatchMetalGeo = makeSheetPanel(hmA, hmB, [0, -wallT, 0]);
+    const hatchGlassGeo = makeSheetPanel(hgA, hgB, [0, -0.012, 0]);
     const hatchGlassMesh = new THREE.Mesh(hatchGlassGeo, glassMat);
     hatchGlassMesh.name = "rear_gate_glass";
     const hatchQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), unfold * 1.05);
@@ -932,6 +1002,10 @@ export function compileOrigamiCar(
       meshGeo: hatchMetalGeo,
       mat: bodyMat("rear_gate"),
       extraChild: hatchGlassMesh,
+      colliders: [
+        makeSheetBoxColliderPart("rear_gate_lower_box", hmA, hmB, [0, -wallT, 0], 0.6, 0.08, VEHICLE_PANEL_KHR_FILTER),
+        makeSheetBoxColliderPart("rear_gate_upper_box", hgA, hgB, [0, -wallT, 0], 0.6, 0.08, VEHICLE_PANEL_KHR_FILTER),
+      ],
       jointKind: "revolute",
       axis: [1, 0, 0],
       limits: [0, 1.08],
@@ -942,14 +1016,26 @@ export function compileOrigamiCar(
     });
   }
 
-  // 6d. Breakaway Front & Rear Bumpers
+  // 6d. Breakaway Front & Rear Bumpers -> KHR_implicit_shapes `box`
+  const bumperSize: Vec3 = [halfW * 2.02, 0.14, 0.11];
   addArticulatedPanel({
     nodeName: "bumper_front",
     role: "bumper_front",
     massKg: 18,
     pivot: [0, floorY + 0.06, zFront + 0.055],
-    meshGeo: makeChamferBox([halfW * 2.02, 0.14, 0.11], 0.024),
+    meshGeo: makeChamferBox(bumperSize, 0.024),
     mat: trimMat,
+    colliders: [
+      makeBoxColliderPart(
+        "bumper_front_box",
+        bumperSize,
+        [0, 0, 0],
+        ID_QUAT,
+        0.65,
+        0.12,
+        VEHICLE_PANEL_KHR_FILTER,
+      ),
+    ],
     jointKind: "fixed",
     axis: [1, 0, 0],
     limits: null,
@@ -960,8 +1046,19 @@ export function compileOrigamiCar(
     role: "bumper_rear",
     massKg: 18,
     pivot: [0, floorY + 0.06, zRear - 0.055],
-    meshGeo: makeChamferBox([halfW * 2.02, 0.14, 0.11], 0.024),
+    meshGeo: makeChamferBox(bumperSize, 0.024),
     mat: trimMat,
+    colliders: [
+      makeBoxColliderPart(
+        "bumper_rear_box",
+        bumperSize,
+        [0, 0, 0],
+        ID_QUAT,
+        0.65,
+        0.12,
+        VEHICLE_PANEL_KHR_FILTER,
+      ),
+    ],
     jointKind: "fixed",
     axis: [1, 0, 0],
     limits: null,
@@ -990,7 +1087,6 @@ export function compileOrigamiCar(
 
   const frontDriveW = spec.drivetrain === "fwd" ? 1.0 : spec.drivetrain === "rwd" ? 0.0 : 0.45;
   const rearDriveW = spec.drivetrain === "rwd" ? 1.0 : spec.drivetrain === "fwd" ? 0.0 : 0.55;
-  // Tuck tire outer face flush inside the stamped wheel arch (`halfW - wheelW * 0.52`)
   const trackHalfX = Number((halfW - wheelW * 0.52).toFixed(3));
 
   const wheelDefs: { name: string; side: 1 | -1; z: number; isFront: boolean }[] = [
@@ -1098,6 +1194,7 @@ export function compileOrigamiCar(
     foldProgress: fold,
     scene,
     bodies,
+    triggers,
     wheels,
     thrusters: [],
     sockets,

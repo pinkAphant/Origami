@@ -1,6 +1,12 @@
 import type * as THREE from "three";
 import type { CarConfigType, DroneConfigType } from "@pinkaphant/ecctrl/vehicle";
-import type { KhrColliderGeometry, KhrJointDriveSpec } from "@khr3/core";
+import type {
+  KhrColliderGeometry,
+  KhrCollisionFilter,
+  KhrCombineMode,
+  KhrImplicitShape,
+  KhrJointDriveSpec,
+} from "@khr3/core";
 
 export type Vec2 = readonly [number, number];
 export type Vec3 = readonly [number, number, number];
@@ -78,6 +84,18 @@ export interface OrigamiColliderPart {
   readonly localQuaternion: Quat;
   readonly friction: number;
   readonly restitution: number;
+  readonly frictionCombine?: KhrCombineMode;
+  readonly restitutionCombine?: KhrCombineMode;
+  readonly collisionFilter?: KhrCollisionFilter;
+}
+
+export interface OrigamiTriggerSpec {
+  readonly name: string;
+  readonly ownerNodeName: string;
+  readonly shape: KhrImplicitShape;
+  readonly localPosition: Vec3;
+  readonly localQuaternion: Quat;
+  readonly collisionFilter?: KhrCollisionFilter;
 }
 
 export interface OrigamiJointSpec {
@@ -143,6 +161,7 @@ export interface OrigamiVehicleBundle {
   readonly foldProgress: number;
   readonly scene: THREE.Group;
   readonly bodies: readonly OrigamiRigidBodySpec[];
+  readonly triggers: readonly OrigamiTriggerSpec[];
   readonly wheels: readonly OrigamiWheelAnchor[];
   readonly thrusters: readonly OrigamiThrusterAnchor[];
   readonly sockets: Readonly<Record<string, OrigamiSocket>>;

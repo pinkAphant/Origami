@@ -3,11 +3,16 @@ import { createRoot } from "react-dom/client";
 import { Canvas } from "@react-three/fiber";
 import { exportOrigamiVehicleGlb, validateKhrGlb } from "@pinkaphant/origami/cad";
 import {
-  CAR_PRESETS,
+  CAR_MAKES,
+  CAR_MAKES_LIST,
+  NEUTRAL_KNOBS,
   compileOrigamiCar,
   formatCarGene,
+  makeCarGene,
   parseCarGene,
   randomCarGene,
+  type MakeKnob,
+  type MakeKnobs,
 } from "@pinkaphant/origami/cars";
 import {
   OrigamiEngineExperience,
@@ -97,13 +102,19 @@ function KeycapHints() {
   );
 }
 
+const DEFAULT_MAKE_ID = "rally";
+const INITIAL_GENE = makeCarGene(DEFAULT_MAKE_ID, { knobs: NEUTRAL_KNOBS });
+const TROPHY_TRUCK_GENE = makeCarGene("trophy-truck", { knobs: NEUTRAL_KNOBS });
+
 function App() {
   const ecsWorld = useMemo(() => createOrigamiWorld(), []);
 
-  // Collapsed by default so narrow sidebars show 100% unobstructed 3D viewport like Leva
+  // Collapsed by default so narrow viewports show 100% unobstructed 3D viewport like Leva
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
-  const [primaryGene, setPrimaryGene] = useState<number>(CAR_PRESETS[0]!.gene);
-  const [geneText, setGeneText] = useState<string>(formatCarGene(CAR_PRESETS[0]!.gene));
+  const [makeId, setMakeId] = useState<string>(DEFAULT_MAKE_ID);
+  const [knobs, setKnobs] = useState<MakeKnobs>(NEUTRAL_KNOBS);
+  const [primaryGene, setPrimaryGene] = useState<number>(INITIAL_GENE);
+  const [geneText, setGeneText] = useState<string>(formatCarGene(INITIAL_GENE));
   const [chassisFold, setChassisFold] = useState<number>(1);
   const [cubeFold, setCubeFold] = useState<number>(1);
   const [seed, setSeed] = useState<number>(1);
@@ -126,13 +137,35 @@ function App() {
     detachedPanels: 0,
   });
 
-  const activeGene = activeController === "pickup" ? CAR_PRESETS[1]!.gene : primaryGene;
+  const activeGene = activeController === "pickup" ? TROPHY_TRUCK_GENE : primaryGene;
+  const primaryMakeLabel = CAR_MAKES[makeId]?.label ?? "Custom Gene";
 
   const selectGene = useCallback((nextGene: number) => {
     const u = nextGene >>> 0;
     setPrimaryGene(u);
     setGeneText(formatCarGene(u));
   }, []);
+
+  const handleSelectMake = useCallback(
+    (nextMakeId: string) => {
+      setMakeId(nextMakeId);
+      setKnobs(NEUTRAL_KNOBS);
+      selectGene(makeCarGene(nextMakeId, { knobs: NEUTRAL_KNOBS }));
+      setActiveController("primary");
+    },
+    [selectGene],
+  );
+
+  const handleKnobChange = useCallback(
+    (key: MakeKnob, val: number) => {
+      const nextKnobs: MakeKnobs = { ...knobs, [key]: val };
+      setKnobs(nextKnobs);
+      if (CAR_MAKES[makeId]) {
+        selectGene(makeCarGene(makeId, { knobs: nextKnobs }));
+      }
+    },
+    [knobs, makeId, selectGene],
+  );
 
   const handleExportGlb = useCallback(async () => {
     const bundle = compileOrigamiCar(activeGene, { foldProgress: 1 });
@@ -144,7 +177,7 @@ function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `origami_${bundle.archetype}_${bundle.geneHex}.glb`;
+      a.download = `khr_${bundle.archetype}_${bundle.geneHex}.glb`;
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -180,47 +213,64 @@ function App() {
       {/* Collapsed-by-default Leva-style inspector drawer (#181c20) */}
       <div className="pmndrs-leva">
         <div className="pmndrs-leva-header" onClick={() => setInspectorOpen((o) => !o)}>
-          <span>{inspectorOpen ? "▾" : "▸"} Vehicle Settings</span>
+          <span>
+            {inspectorOpen ? "▾" : "▸"}{" "}
+            {activeController === "pickup"
+              ? "Trophy Truck"
+              : activeController === "character"
+                ? "Ecctrl Driver"
+                : primaryMakeLabel}
+          </span>
           <span style={{ color: "#8c92a4" }}>{formatCarGene(activeGene)}</span>
         </div>
 
         {inspectorOpen && (
           <div className="pmndrs-leva-body">
             <div className="pmndrs-row">
-              <span>controller</span>
+              <span>pilot</span>
               <select
                 className="pmndrs-select"
                 value={activeController}
                 onChange={(e) => setActiveController(e.target.value as ControllerTargetId)}
               >
-                <option value="primary">Vehicle 1</option>
-                <option value="pickup">Pickup</option>
-                <option value="character">Character</option>
+                <option value="primary">{primaryMakeLabel}</option>
+                <option value="pickup">Trophy Truck</option>
+                <option value="character">On Foot (Ecctrl)</option>
               </select>
             </div>
 
             <div className="pmndrs-row">
-              <span>preset</span>
+              <span>make (16)</span>
               <select
                 className="pmndrs-select"
-                value={CAR_PRESETS.some((p) => p.gene === primaryGene) ? String(primaryGene) : "custom"}
+                value={CAR_MAKES[makeId] ? makeId : "custom"}
                 onChange={(e) => {
-                  if (e.target.value !== "custom") {
-                    selectGene(Number(e.target.value));
-                    setActiveController("primary");
-                  }
+                  if (e.target.value !== "custom") handleSelectMake(e.target.value);
                 }}
               >
-                {CAR_PRESETS.map((p) => (
-                  <option key={p.id} value={String(p.gene)}>
-                    {p.label}
+                {CAR_MAKES_LIST.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
                   </option>
                 ))}
-                {!CAR_PRESETS.some((p) => p.gene === primaryGene) && (
-                  <option value="custom">Custom</option>
-                )}
+                {!CAR_MAKES[makeId] && <option value="custom">Custom Gene</option>}
               </select>
             </div>
+
+            {(["size", "sport", "offroad", "luxury"] as const).map((knob) => (
+              <div key={knob} className="pmndrs-row">
+                <span>{knob}</span>
+                <input
+                  className="pmndrs-range"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={knobs[knob]}
+                  onChange={(e) => handleKnobChange(knob, Number(e.target.value))}
+                />
+              </div>
+            ))}
 
             <div className="pmndrs-row">
               <span>gene</span>
@@ -232,15 +282,19 @@ function App() {
                   onChange={(e) => {
                     setGeneText(e.target.value);
                     const parsed = parseCarGene(e.target.value);
-                    if (parsed !== null) setPrimaryGene(parsed);
+                    if (parsed !== null) {
+                      setMakeId("custom");
+                      setPrimaryGene(parsed);
+                    }
                   }}
                 />
                 <button
                   className="pmndrs-btn"
-                  title="Next deterministic gene"
+                  title="Randomize 32-bit gene"
                   onClick={() => {
                     const next = seed + 1;
                     setSeed(next);
+                    setMakeId("custom");
                     selectGene(randomCarGene(next * 2654435761));
                   }}
                 >
@@ -269,7 +323,7 @@ function App() {
                 type="range"
                 min={0}
                 max={1}
-                step={0.01}
+                step={0.02}
                 value={cubeFold}
                 onChange={(e) => setCubeFold(Number(e.target.value))}
               />
