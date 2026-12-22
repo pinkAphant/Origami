@@ -21,6 +21,7 @@ export default defineConfig({
         index: resolve(rootDir, "src/index.ts"),
         cad: resolve(rootDir, "src/cad/index.ts"),
         cars: resolve(rootDir, "src/cars/index.ts"),
+        craft: resolve(rootDir, "src/craft/index.ts"),
         ecs: resolve(rootDir, "src/ecs/index.ts")
       },
       formats: ["es"]

@@ -1,5 +1,11 @@
 import type * as THREE from "three";
-import type { CarConfigType, DroneConfigType } from "@pinkaphant/ecctrl/vehicle";
+import type {
+  CarConfigType,
+  DroneConfigType,
+  FlightConfigType,
+  HeliConfigType,
+  WaterConfigType,
+} from "@pinkaphant/ecctrl/vehicle";
 import type {
   KhrColliderGeometry,
   KhrCollisionFilter,
@@ -145,6 +151,9 @@ export interface OrigamiThrusterAnchor {
   readonly quaternion: Quat;
   readonly maxThrust: number;
   readonly boostMultiplier: number;
+  readonly torqueRatio?: number;
+  readonly invertThrust?: boolean;
+  readonly invertTorque?: boolean;
   readonly visual: THREE.Object3D;
 }
 
@@ -168,5 +177,8 @@ export interface OrigamiVehicleBundle {
   readonly sockets: Readonly<Record<string, OrigamiSocket>>;
   readonly carConfig: Partial<CarConfigType>;
   readonly droneConfig?: Partial<DroneConfigType>;
+  readonly flightConfig?: Partial<FlightConfigType>;
+  readonly heliConfig?: Partial<HeliConfigType>;
+  readonly waterConfig?: Partial<WaterConfigType>;
   dispose: () => void;
 }

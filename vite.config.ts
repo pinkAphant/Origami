@@ -21,6 +21,7 @@ export default defineConfig({
     alias: {
       "@pinkaphant/origami/cad": resolve(rootDir, "src/cad/index.ts"),
       "@pinkaphant/origami/cars": resolve(rootDir, "src/cars/index.ts"),
+      "@pinkaphant/origami/craft": resolve(rootDir, "src/craft/index.ts"),
       "@pinkaphant/origami/ecs": resolve(rootDir, "src/ecs/index.ts"),
       "@pinkaphant/origami": resolve(rootDir, "src/index.ts"),
       "@khr3/c12": resolve(rootDir, "../khr3/packages/c12/src/index.ts"),

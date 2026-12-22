@@ -455,6 +455,9 @@ export async function exportOrigamiVehicleGlb(bundle: OrigamiVehicleBundle): Pro
             id: t.nodeName,
             maxThrust: t.maxThrust,
             boostMultiplier: t.boostMultiplier,
+            ...(t.torqueRatio !== undefined ? { torqueRatio: t.torqueRatio } : {}),
+            ...(t.invertThrust !== undefined ? { invertThrust: t.invertThrust } : {}),
+            ...(t.invertTorque !== undefined ? { invertTorque: t.invertTorque } : {}),
           },
         },
       });
@@ -484,6 +487,9 @@ export async function exportOrigamiVehicleGlb(bundle: OrigamiVehicleBundle): Pro
           chassisNode: "Chassis",
           tune: bundle.carConfig,
           ...(bundle.droneConfig ? { droneTune: bundle.droneConfig } : {}),
+          ...(bundle.flightConfig ? { flightTune: bundle.flightConfig } : {}),
+          ...(bundle.heliConfig ? { heliTune: bundle.heliConfig } : {}),
+          ...(bundle.waterConfig ? { water: bundle.waterConfig } : {}),
         },
       },
     );

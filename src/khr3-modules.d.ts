@@ -115,10 +115,30 @@ declare module "@khr3/world" {
     readonly flow: Float32Array;
   }
 
+  export interface RiverSection {
+    readonly s: number;
+    readonly pos: readonly [number, number, number];
+    readonly tangent: readonly [number, number, number];
+    readonly left: readonly [number, number, number];
+    readonly halfWidth: number;
+    readonly bedDepth: number;
+  }
+
+  export interface RiverWaterSample {
+    readonly waterY: number;
+    readonly bedY: number;
+    readonly depth: number;
+    readonly flow: readonly [number, number, number];
+  }
+
   export interface River {
     readonly length: number;
+    readonly samples: readonly RiverSection[];
     readonly mesh: RiverMesh;
+    at(s: number): RiverSection;
     closestPoint(x: number, z: number): RoadSectionLike;
+    waterAt(x: number, z: number): RiverWaterSample | null;
+    submersionAt(x: number, y: number, z: number): number;
   }
 
   export interface RiverProfileOptions {

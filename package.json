@@ -20,6 +20,10 @@
       "types": "./dist/cars.d.ts",
       "import": "./dist/cars.js"
     },
+    "./craft": {
+      "types": "./dist/craft.d.ts",
+      "import": "./dist/craft.js"
+    },
     "./ecs": {
       "types": "./dist/ecs.d.ts",
       "import": "./dist/ecs.js"
@@ -50,6 +54,7 @@
     "@react-three/fiber": "9.6.1",
     "@react-three/rapier": "2.2.0",
     "koota": "^0.6.6",
+    "leva": "^0.10.1",
     "maath": "^0.10.8",
     "react": "19.2.7",
     "react-dom": "19.2.7",
