@@ -406,7 +406,7 @@ export function OrigamiEngineExperience(props: OrigamiEngineExperienceProps) {
         sectionColor="#8695ab"
       />
 
-      <Physics debug={props.physicsDebug ?? false} gravity={[0, -9.81, 0]}>
+      <Physics timeStep="vary" debug={props.physicsDebug ?? false} gravity={[0, -9.81, 0]}>
         <KeyboardControls map={ORIGAMI_KEYBOARD_MAP}>
           <InnerControllerLoop {...props} />
         </KeyboardControls>

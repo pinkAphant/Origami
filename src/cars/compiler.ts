@@ -1038,8 +1038,8 @@ export function compileOrigamiCar(
       driveTorqueWeight: driveW,
       springK,
       dampingC,
-      maxBrakeTorque: Math.round(cMass * GRAVITY_MPS2 * wheelR * 1.35),
-      tireGripFactor: spec.archetype === "utility" || spec.archetype === "hatchback" ? 1.28 : 1.2,
+      maxBrakeTorque: Math.round(cMass * GRAVITY_MPS2 * wheelR * (wd.isFront ? 1.55 : 1.05)),
+      tireGripFactor: spec.archetype === "utility" || spec.archetype === "hatchback" ? 1.32 : 1.25,
       visual,
     };
   });
