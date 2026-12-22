@@ -7,10 +7,12 @@ import React, {
   useMemo,
   useRef,
   useState,
+  type RefObject,
 } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   RigidBody,
+  useImpulseJoint,
   useRapier,
   type ContactForcePayload,
   type RapierRigidBody,
@@ -22,7 +24,7 @@ import {
   type EcctrlVehicleHandle,
   type VehicleInput,
 } from "@pinkaphant/ecctrl/vehicle";
-import type { OrigamiRigidBodySpec, OrigamiVehicleBundle, Vec3 } from "../cad/index.ts";
+import type { OrigamiJointSpec, OrigamiRigidBodySpec, OrigamiVehicleBundle, Quat, Vec3 } from "../cad/index.ts";
 import { compileOrigamiCar } from "../cars/index.ts";
 import { KhrShapeCollider } from "./KhrShapeCollider.tsx";
 
@@ -62,8 +64,6 @@ export interface OrigamiCarRigProps {
   readonly onTelemetry?: (telemetry: OrigamiVehicleTelemetrySnapshot) => void;
 }
 
-type PanelHingeMode = "locked" | "opening" | "open_locked" | "closing" | "unlatched" | "broken";
-
 const HEADLIGHT_AIM_QUAT = (() => {
   const q = new THREE.Quaternion().setFromUnitVectors(
     new THREE.Vector3(0, 0, -1),
@@ -72,87 +72,148 @@ const HEADLIGHT_AIM_QUAT = (() => {
   return [q.x, q.y, q.z, q.w] as [number, number, number, number];
 })();
 
-function alignChildBodyToChassisPose(
-  chassisBody: RapierRigidBody,
-  childBody: RapierRigidBody,
-  localPos: Vec3,
-  localQuat: THREE.Quaternion,
-): void {
-  const cPos = chassisBody.translation();
-  const cRot = chassisBody.rotation();
-  const cLin = chassisBody.linvel();
-  const cAng = chassisBody.angvel();
-
-  const cQuat = new THREE.Quaternion(cRot.x, cRot.y, cRot.z, cRot.w);
-  const worldOffset = new THREE.Vector3(localPos[0], localPos[1], localPos[2]).applyQuaternion(cQuat);
-  const worldQuat = cQuat.clone().multiply(localQuat);
-  const angVelVec = new THREE.Vector3(cAng.x, cAng.y, cAng.z);
-  const rotLinVel = angVelVec.clone().cross(worldOffset);
-
-  childBody.setTranslation(
-    { x: cPos.x + worldOffset.x, y: cPos.y + worldOffset.y, z: cPos.z + worldOffset.z },
-    true,
-  );
-  childBody.setRotation(
-    { x: worldQuat.x, y: worldQuat.y, z: worldQuat.z, w: worldQuat.w },
-    true,
-  );
-  childBody.setLinvel(
-    { x: cLin.x + rotLinVel.x, y: cLin.y + rotLinVel.y, z: cLin.z + rotLinVel.z },
-    true,
-  );
-  childBody.setAngvel({ x: cAng.x, y: cAng.y, z: cAng.z }, true);
-}
-
-interface BreakawayPanelProps {
-  readonly spec: OrigamiRigidBodySpec;
-  readonly vehicleRef: React.RefObject<EcctrlVehicleHandle | null>;
-  readonly spawnPos: Vec3;
-  readonly spawnQuat: THREE.Quaternion;
+/** Declarative `@react-three/rapier` joint mount (`useImpulseJoint`), unmounted cleanly on breakaway. */
+function DeclarativePanelJoint({
+  chassisBodyRef,
+  panelBodyRef,
+  jointSpec,
+  localQuaternion,
+  doorsOpen,
+  unlatched,
+}: {
+  readonly chassisBodyRef: RefObject<RapierRigidBody>;
+  readonly panelBodyRef: RefObject<RapierRigidBody>;
+  readonly jointSpec: OrigamiJointSpec;
+  readonly localQuaternion: Quat;
   readonly doorsOpen: boolean;
-  readonly paused: boolean;
-  readonly onBreak: (nodeName: string) => void;
+  readonly unlatched: boolean;
+}) {
+  const { rapier } = useRapier();
+  const closingRef = useRef(false);
+
+  const descriptor = useMemo(() => {
+    const a = {
+      x: jointSpec.anchorParent[0],
+      y: jointSpec.anchorParent[1],
+      z: jointSpec.anchorParent[2],
+    };
+    const b = {
+      x: jointSpec.anchorChild[0],
+      y: jointSpec.anchorChild[1],
+      z: jointSpec.anchorChild[2],
+    };
+    if (jointSpec.kind === "revolute") {
+      const u = new THREE.Vector3(jointSpec.axis[0], jointSpec.axis[1], jointSpec.axis[2]).normalize();
+      return rapier.JointData.revolute(a, b, { x: u.x, y: u.y, z: u.z });
+    }
+    return rapier.JointData.fixed(
+      a,
+      { x: localQuaternion[0], y: localQuaternion[1], z: localQuaternion[2], w: localQuaternion[3] },
+      b,
+      { x: 0, y: 0, z: 0, w: 1 },
+    );
+  }, [jointSpec, localQuaternion, rapier]);
+
+  const jointRef = useImpulseJoint(chassisBodyRef, panelBodyRef, descriptor);
+
+  useEffect(() => {
+    const joint = jointRef.current;
+    if (!joint) return;
+    joint.setContactsEnabled(false);
+
+    if (joint instanceof rapier.RevoluteImpulseJoint) {
+      const lim = jointSpec.limits ?? [0, 0];
+      const stiff = jointSpec.drive?.stiffness ?? 620;
+      const damp = jointSpec.drive?.damping ?? 62;
+      joint.configureMotorModel(rapier.MotorModel.AccelerationBased);
+
+      if (doorsOpen) {
+        closingRef.current = false;
+        const target = Math.abs(lim[0]) > Math.abs(lim[1]) ? lim[0] * 0.9 : lim[1] * 0.9;
+        joint.setLimits(lim[0], lim[1]);
+        joint.configureMotorPosition(target, stiff, damp);
+        panelBodyRef.current?.wakeUp();
+        chassisBodyRef.current?.wakeUp();
+      } else if (unlatched) {
+        closingRef.current = false;
+        joint.setLimits(lim[0], lim[1]);
+        joint.configureMotorPosition(0, 0, 2.5);
+      } else {
+        const cBody = chassisBodyRef.current;
+        const pBody = panelBodyRef.current;
+        let isAlreadyShut = true;
+        if (cBody && pBody) {
+          const cQ = new THREE.Quaternion().copy(cBody.rotation() as unknown as THREE.Quaternion);
+          const pQ = new THREE.Quaternion().copy(pBody.rotation() as unknown as THREE.Quaternion);
+          isAlreadyShut = cQ.angleTo(pQ) < 0.03;
+        }
+        if (isAlreadyShut) {
+          closingRef.current = false;
+          joint.setLimits(0, 0);
+          joint.configureMotorPosition(0, 0, 0);
+        } else {
+          closingRef.current = true;
+          joint.setLimits(lim[0], lim[1]);
+          joint.configureMotorPosition(0, stiff, damp);
+          panelBodyRef.current?.wakeUp();
+          chassisBodyRef.current?.wakeUp();
+        }
+      }
+    }
+  }, [chassisBodyRef, doorsOpen, jointRef, jointSpec, panelBodyRef, rapier, unlatched]);
+
+  useFrame(() => {
+    if (!closingRef.current) return;
+    const joint = jointRef.current;
+    const cBody = chassisBodyRef.current;
+    const pBody = panelBodyRef.current;
+    if (!joint || !cBody || !pBody) return;
+    if (!(joint instanceof rapier.RevoluteImpulseJoint)) return;
+
+    const cRot = cBody.rotation();
+    const pRot = pBody.rotation();
+    const dot = Math.min(
+      1,
+      Math.abs(cRot.x * pRot.x + cRot.y * pRot.y + cRot.z * pRot.z + cRot.w * pRot.w),
+    );
+    if (2 * Math.acos(dot) < 0.025) {
+      closingRef.current = false;
+      joint.setLimits(0, 0);
+      joint.configureMotorPosition(0, 0, 0);
+    }
+  });
+
+  return null;
 }
 
 function BreakawayPanelBody({
   spec,
-  vehicleRef,
+  chassisBodyRef,
   spawnPos,
   spawnQuat,
   doorsOpen,
   paused,
   onBreak,
-}: BreakawayPanelProps) {
-  const { rapier, world } = useRapier();
-  const panelBodyRef = useRef<RapierRigidBody | null>(null);
-  const jointRef = useRef<RAPIER.ImpulseJoint | null>(null);
-  const modeRef = useRef<PanelHingeMode>("locked");
+}: {
+  readonly spec: OrigamiRigidBodySpec;
+  readonly chassisBodyRef: RefObject<RapierRigidBody>;
+  readonly spawnPos: Vec3;
+  readonly spawnQuat: THREE.Quaternion;
+  readonly doorsOpen: boolean;
+  readonly paused: boolean;
+  readonly onBreak: (nodeName: string) => void;
+}) {
+  const { world } = useRapier();
+  const panelBodyRef = useRef<RapierRigidBody>(null!);
   const [isBroken, setIsBroken] = useState(false);
+  const [unlatched, setUnlatched] = useState(false);
 
-  const closedLocalQuat = useMemo(
-    () =>
-      new THREE.Quaternion(
-        spec.localQuaternion[0],
-        spec.localQuaternion[1],
-        spec.localQuaternion[2],
-        spec.localQuaternion[3],
-      ),
-    [spec.localQuaternion],
-  );
-
-  const axisUnit = useMemo(() => {
-    const a = spec.joint?.axis ?? [1, 0, 0];
-    return new THREE.Vector3(a[0], a[1], a[2]).normalize();
-  }, [spec.joint?.axis]);
-
-  const openTargetAngle = useMemo(() => {
-    const lim = spec.joint?.limits;
-    if (!lim) return 0;
-    return Math.abs(lim[0]) > Math.abs(lim[1]) ? lim[0] * 0.9 : lim[1] * 0.9;
-  }, [spec.joint?.limits]);
+  useEffect(() => {
+    if (doorsOpen) setUnlatched(false);
+  }, [doorsOpen]);
 
   const initialTransform = useMemo(() => {
-    const liveChassis = vehicleRef.current?.body ?? null;
+    const liveChassis = chassisBodyRef.current;
     const basePos = liveChassis
       ? ([liveChassis.translation().x, liveChassis.translation().y, liveChassis.translation().z] as Vec3)
       : spawnPos;
@@ -170,17 +231,18 @@ function BreakawayPanelBody({
       spec.localPosition[1],
       spec.localPosition[2],
     ).applyQuaternion(baseQuat);
-    const worldPos: Vec3 = [
-      basePos[0] + localOffset.x,
-      basePos[1] + localOffset.y,
-      basePos[2] + localOffset.z,
-    ];
-    const worldQ = baseQuat.clone().multiply(closedLocalQuat);
+    const localQ = new THREE.Quaternion(
+      spec.localQuaternion[0],
+      spec.localQuaternion[1],
+      spec.localQuaternion[2],
+      spec.localQuaternion[3],
+    );
+    const worldQ = baseQuat.clone().multiply(localQ);
     return {
-      position: worldPos,
+      position: [basePos[0] + localOffset.x, basePos[1] + localOffset.y, basePos[2] + localOffset.z] as Vec3,
       quaternion: [worldQ.x, worldQ.y, worldQ.z, worldQ.w] as [number, number, number, number],
     };
-  }, [closedLocalQuat, spawnPos, spawnQuat, spec.localPosition, vehicleRef]);
+  }, [chassisBodyRef, spawnPos, spawnQuat, spec.localPosition, spec.localQuaternion]);
 
   const visualClone = useMemo(() => {
     const cloned = spec.object.clone(true);
@@ -189,255 +251,65 @@ function BreakawayPanelBody({
     return cloned;
   }, [spec.object]);
 
-  const removeActiveJoint = useCallback(() => {
-    const active = jointRef.current;
-    jointRef.current = null;
-    if (active) {
-      try {
-        if (active.isValid()) {
-          world.removeImpulseJoint(active, true);
-        }
-      } catch {
-        // Ignore if world was already disposed
-      }
-    }
-  }, [world]);
-
-  const mountLockedFixedJoint = useCallback(
-    (chassisBody: RapierRigidBody, childBody: RapierRigidBody) => {
-      const jSpec = spec.joint;
-      if (!jSpec) return;
-      removeActiveJoint();
-      alignChildBodyToChassisPose(chassisBody, childBody, spec.localPosition, closedLocalQuat);
-
-      const anchorA = { x: jSpec.anchorParent[0], y: jSpec.anchorParent[1], z: jSpec.anchorParent[2] };
-      const anchorB = { x: jSpec.anchorChild[0], y: jSpec.anchorChild[1], z: jSpec.anchorChild[2] };
-      const frameA = {
-        x: closedLocalQuat.x,
-        y: closedLocalQuat.y,
-        z: closedLocalQuat.z,
-        w: closedLocalQuat.w,
-      };
-      const idRot = { x: 0, y: 0, z: 0, w: 1 };
-
-      const jointData = rapier.JointData.fixed(anchorA, frameA, anchorB, idRot);
-      const joint = world.createImpulseJoint(jointData, chassisBody, childBody, true);
-      joint.setContactsEnabled(false);
-      jointRef.current = joint;
-      modeRef.current = "locked";
-    },
-    [closedLocalQuat, rapier, removeActiveJoint, spec.joint, spec.localPosition, world],
-  );
-
-  const ensureRevoluteJoint = useCallback(
-    (chassisBody: RapierRigidBody, childBody: RapierRigidBody): RAPIER.RevoluteImpulseJoint | null => {
-      const jSpec = spec.joint;
-      if (!jSpec || jSpec.kind !== "revolute") return null;
-
-      if (
-        jointRef.current &&
-        jointRef.current.isValid() &&
-        jointRef.current instanceof rapier.RevoluteImpulseJoint
-      ) {
-        return jointRef.current;
-      }
-
-      removeActiveJoint();
-      const anchorA = { x: jSpec.anchorParent[0], y: jSpec.anchorParent[1], z: jSpec.anchorParent[2] };
-      const anchorB = { x: jSpec.anchorChild[0], y: jSpec.anchorChild[1], z: jSpec.anchorChild[2] };
-      const jointData = rapier.JointData.revolute(anchorA, anchorB, {
-        x: axisUnit.x,
-        y: axisUnit.y,
-        z: axisUnit.z,
-      });
-      const joint = world.createImpulseJoint(jointData, chassisBody, childBody, true);
-      joint.setContactsEnabled(false);
-      if (joint instanceof rapier.RevoluteImpulseJoint) {
-        joint.configureMotorModel(rapier.MotorModel.AccelerationBased);
-        jointRef.current = joint;
-        return joint;
-      }
-      jointRef.current = joint;
-      return null;
-    },
-    [axisUnit, rapier, removeActiveJoint, spec.joint, world],
-  );
-
-  const detachJoint = useCallback(() => {
-    if (modeRef.current === "broken") return;
-    modeRef.current = "broken";
-    removeActiveJoint();
-    setIsBroken(true);
-    onBreak(spec.nodeName);
-  }, [onBreak, removeActiveJoint, spec.nodeName]);
-
-  useEffect(() => {
-    setIsBroken(false);
-    const jSpec = spec.joint;
-    const chassisBody = vehicleRef.current?.body ?? null;
-    const childBody = panelBodyRef.current;
-    if (!jSpec || !chassisBody || !childBody) return;
-
-    if (jSpec.kind === "revolute" && doorsOpen) {
-      alignChildBodyToChassisPose(chassisBody, childBody, spec.localPosition, closedLocalQuat);
-      const rev = ensureRevoluteJoint(chassisBody, childBody);
-      if (rev) {
-        const limits = jSpec.limits ?? [0, 0];
-        rev.setLimits(limits[0], limits[1]);
-        rev.configureMotorPosition(
-          openTargetAngle,
-          jSpec.drive?.stiffness ?? 620,
-          jSpec.drive?.damping ?? 62,
-        );
-        modeRef.current = "opening";
-      }
-    } else {
-      mountLockedFixedJoint(chassisBody, childBody);
-    }
-
-    return () => {
-      removeActiveJoint();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    closedLocalQuat,
-    ensureRevoluteJoint,
-    mountLockedFixedJoint,
-    openTargetAngle,
-    removeActiveJoint,
-    spec.joint,
-    spec.localPosition,
-    vehicleRef,
-  ]);
-
-  useEffect(() => {
-    const jSpec = spec.joint;
-    if (!jSpec || jSpec.kind !== "revolute" || modeRef.current === "broken") return;
-    const chassisBody = vehicleRef.current?.body ?? null;
-    const childBody = panelBodyRef.current;
-    if (!chassisBody || !childBody) return;
-
-    const limits = jSpec.limits ?? [0, 0];
-    const stiff = jSpec.drive?.stiffness ?? 620;
-    const damp = jSpec.drive?.damping ?? 62;
-
-    if (doorsOpen) {
-      const rev = ensureRevoluteJoint(chassisBody, childBody);
-      if (rev) {
-        rev.setLimits(limits[0], limits[1]);
-        rev.configureMotorPosition(openTargetAngle, stiff, damp);
-        modeRef.current = "opening";
-        childBody.wakeUp();
-        chassisBody.wakeUp();
-      }
-    } else if (modeRef.current !== "locked") {
-      const rev = ensureRevoluteJoint(chassisBody, childBody);
-      if (rev) {
-        rev.setLimits(limits[0], limits[1]);
-        rev.configureMotorPosition(0, stiff * 1.15, damp * 1.1);
-        modeRef.current = "closing";
-        childBody.wakeUp();
-        chassisBody.wakeUp();
-      }
-    }
-  }, [doorsOpen, ensureRevoluteJoint, openTargetAngle, spec.joint, vehicleRef]);
-
-  const tmpChassisQ = useMemo(() => new THREE.Quaternion(), []);
-  const tmpChildQ = useMemo(() => new THREE.Quaternion(), []);
-  const tmpRelQ = useMemo(() => new THREE.Quaternion(), []);
-
-  useFrame(() => {
-    if (paused) return;
-    const mode = modeRef.current;
-    if (mode !== "opening" && mode !== "closing") return;
-
-    const chassisBody = vehicleRef.current?.body ?? null;
-    const childBody = panelBodyRef.current;
-    if (!chassisBody || !childBody) return;
-
-    const cRot = chassisBody.rotation();
-    const pRot = childBody.rotation();
-    tmpChassisQ.set(cRot.x, cRot.y, cRot.z, cRot.w).multiply(closedLocalQuat);
-    tmpChildQ.set(pRot.x, pRot.y, pRot.z, pRot.w);
-    tmpRelQ.copy(tmpChassisQ).invert().multiply(tmpChildQ);
-    if (tmpRelQ.w < 0) {
-      tmpRelQ.set(-tmpRelQ.x, -tmpRelQ.y, -tmpRelQ.z, -tmpRelQ.w);
-    }
-
-    const sinHalf =
-      tmpRelQ.x * axisUnit.x + tmpRelQ.y * axisUnit.y + tmpRelQ.z * axisUnit.z;
-    const currAngle = 2 * Math.atan2(sinHalf, tmpRelQ.w);
-
-    if (mode === "opening" && Math.abs(currAngle - openTargetAngle) < 0.025) {
-      const joint = jointRef.current;
-      if (joint && joint.isValid() && joint instanceof rapier.RevoluteImpulseJoint) {
-        joint.setLimits(openTargetAngle - 0.004, openTargetAngle + 0.004);
-        joint.configureMotorPosition(openTargetAngle, 0, 0);
-        modeRef.current = "open_locked";
-      }
-    } else if (mode === "closing" && Math.abs(currAngle) < 0.03) {
-      mountLockedFixedJoint(chassisBody, childBody);
-    }
-  });
-
   const handleContactForce = useCallback(
     (payload: ContactForcePayload) => {
-      if (paused || modeRef.current === "broken" || !spec.joint) return;
+      if (paused || isBroken || !spec.joint) return;
       const impulseNs = payload.totalForceMagnitude * Math.max(world.timestep, 1 / 120);
       if (impulseNs >= spec.joint.breakImpulseNs) {
-        detachJoint();
+        setIsBroken(true);
+        onBreak(spec.nodeName);
       } else if (
         spec.joint.kind === "revolute" &&
         spec.joint.latchImpulseNs !== undefined &&
         impulseNs >= spec.joint.latchImpulseNs &&
-        modeRef.current === "locked"
+        !doorsOpen
       ) {
-        const chassisBody = vehicleRef.current?.body ?? null;
-        const childBody = panelBodyRef.current;
-        if (chassisBody && childBody) {
-          const rev = ensureRevoluteJoint(chassisBody, childBody);
-          if (rev) {
-            const limits = spec.joint.limits ?? [0, 0];
-            rev.setLimits(limits[0], limits[1]);
-            rev.configureMotorPosition(0, 0, 2.5);
-            modeRef.current = "unlatched";
-          }
-        }
+        setUnlatched(true);
       }
     },
-    [detachJoint, ensureRevoluteJoint, paused, spec.joint, vehicleRef, world],
+    [doorsOpen, isBroken, onBreak, paused, spec.joint, spec.nodeName, world],
   );
 
-  const partMassEach = spec.massKg / Math.max(1, spec.colliders.length);
-
   return (
-    <RigidBody
-      ref={panelBodyRef}
-      name={spec.nodeName}
-      type="dynamic"
-      colliders={false}
-      position={initialTransform.position}
-      quaternion={initialTransform.quaternion}
-      linearDamping={0.12}
-      angularDamping={0.25}
-      userData={{ ecctrl: { excludeVehicleRay: true } }}
-    >
-      <primitive object={visualClone} />
-      {spec.colliders.map((col) => (
-        <KhrShapeCollider
-          key={col.name}
-          name={col.name}
-          shape={col.shape}
-          localPosition={col.localPosition}
-          localQuaternion={col.localQuaternion}
-          mass={partMassEach}
-          friction={col.friction}
-          restitution={col.restitution}
-          {...(!isBroken && col.collisionFilter ? { collisionFilter: col.collisionFilter } : {})}
-          onContactForce={handleContactForce}
+    <>
+      <RigidBody
+        ref={panelBodyRef}
+        name={spec.nodeName}
+        type="dynamic"
+        colliders={false}
+        position={initialTransform.position}
+        quaternion={initialTransform.quaternion}
+        linearDamping={0.1}
+        angularDamping={0.2}
+        userData={{ ecctrl: { excludeVehicleRay: true } }}
+      >
+        <primitive object={visualClone} />
+        {spec.colliders.map((col) => (
+          <KhrShapeCollider
+            key={col.name}
+            name={col.name}
+            shape={col.shape}
+            localPosition={col.localPosition}
+            localQuaternion={col.localQuaternion}
+            density={col.density ?? 500}
+            friction={col.friction}
+            restitution={col.restitution}
+            {...(!isBroken && col.collisionFilter ? { collisionFilter: col.collisionFilter } : {})}
+            onContactForce={handleContactForce}
+          />
+        ))}
+      </RigidBody>
+      {!isBroken && spec.joint && (
+        <DeclarativePanelJoint
+          chassisBodyRef={chassisBodyRef}
+          panelBodyRef={panelBodyRef}
+          jointSpec={spec.joint}
+          localQuaternion={spec.localQuaternion}
+          doorsOpen={doorsOpen}
+          unlatched={unlatched}
         />
-      ))}
-    </RigidBody>
+      )}
+    </>
   );
 }
 
@@ -447,7 +319,7 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
       vehicleId,
       gene,
       foldProgress = 1,
-      position = [0, 0.45, 0],
+      position = [0, 0.55, 0],
       rotationY = 0,
       active = false,
       paused = false,
@@ -460,10 +332,17 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
     ref,
   ) {
     const vehicleRef = useRef<EcctrlVehicleHandle | null>(null);
+    const chassisBodyRef = useMemo<RefObject<RapierRigidBody>>(
+      () => ({
+        get current() {
+          return vehicleRef.current?.body as RapierRigidBody;
+        },
+      }),
+      [],
+    );
     const [internalDoorsOpen, setInternalDoorsOpen] = useState(false);
     const [panelEpoch, setPanelEpoch] = useState(0);
     const [detachedSet, setDetachedSet] = useState<ReadonlySet<string>>(() => new Set());
-    const [chassisMounted, setChassisMounted] = useState(false);
     const telemetryTick = useRef(0);
 
     const doorsOpen = externalDoorsOpen ?? internalDoorsOpen;
@@ -526,7 +405,6 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
 
     useEffect(() => {
       setDetachedSet(new Set());
-      setChassisMounted(Boolean(vehicleRef.current?.body));
     }, [bundle, panelEpoch, repairNonce]);
 
     const handlePanelBreak = useCallback((nodeName: string) => {
@@ -591,12 +469,10 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
 
     useFrame((_, delta) => {
       const handle = vehicleRef.current;
-      const body = handle?.body ?? null;
-      if (!body) return;
-      if (!chassisMounted) setChassisMounted(true);
+      if (!handle?.body) return;
 
       telemetryTick.current += delta;
-      if (onTelemetry && handle && telemetryTick.current >= 0.05) {
+      if (onTelemetry && telemetryTick.current >= 0.05) {
         telemetryTick.current = 0;
         let grounded = 0;
         handle.wheelsInfo.forEach((w) => {
@@ -634,12 +510,9 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
           carConfig={bundle.carConfig}
           enable={!paused}
           canSleep
-          linearDamping={0.08}
-          angularDamping={0.18}
         >
           <primitive object={chassisVisual} />
 
-          {/* Seated driver figure inside hollow cabin when vehicle is actively piloted */}
           {active && (
             <group position={[driverSeatPos[0], driverSeatPos[1] + 0.14, driverSeatPos[2]]}>
               <mesh castShadow>
@@ -653,7 +526,6 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
             </group>
           )}
 
-          {/* Runtime headlight beams mounted on canonical KHR sockets */}
           {active &&
             headlightSockets.map((hl) => (
               <spotLight
@@ -672,36 +544,35 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
               </spotLight>
             ))}
 
-          {/* 100% Khronos `KHR_implicit_shapes` compound hollow-cabin & hollow-arch chassis colliders */}
-          {chassisBodySpec.colliders.map((col, idx) => (
+          {/* Solid `KHR_implicit_shapes` colliders with physical `density` — Rapier derives mass, CoM, and inertia */}
+          {chassisBodySpec.colliders.map((col) => (
             <KhrShapeCollider
               key={col.name}
               name={col.name}
               shape={col.shape}
               localPosition={col.localPosition}
               localQuaternion={col.localQuaternion}
-              {...(idx === 0 ? { mass: chassisBodySpec.massKg } : { density: 0 })}
+              density={col.density ?? 500}
               friction={col.friction}
               restitution={col.restitution}
               {...(col.collisionFilter ? { collisionFilter: col.collisionFilter } : {})}
             />
           ))}
 
-          {/* 4 Exact Static-Equilibrium ShapeCastWheels */}
           {bundle.wheels.map((w, idx) => (
             <ShapeCastWheel
               key={w.nodeName}
               name={w.nodeName}
               enable={!paused}
               debug={debugWheels}
-              debuggerArrowScale={0.014}
+              debuggerArrowScale={0.02}
               groundDetection="shapeCast"
               position={[w.position[0], w.position[1], w.position[2]]}
               rayShapeR={w.radius}
               rayShapeH={w.width * 0.5}
               rayLength={w.travel}
               wheelModelRadius={w.radius}
-              wheelModelDensity={200}
+              wheelModelDensity={150}
               springK={w.springK}
               dampingC={w.dampingC}
               steerWheel={w.steer}
@@ -715,7 +586,6 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
             </ShapeCastWheel>
           ))}
 
-          {/* Spec-native `KHR_physics_rigid_bodies` `trigger` volumes (`Trigger_DriverAccess`) */}
           {bundle.triggers.map((trig) => (
             <KhrShapeCollider
               key={trig.name}
@@ -739,14 +609,12 @@ export const OrigamiCarRig = forwardRef<OrigamiCarRigHandle, OrigamiCarRigProps>
           ))}
         </EcctrlVehicle>
 
-        {/* 6 Articulated KHR_physics_rigid_bodies + KHR_implicit_shapes breakaway panels */}
         {isFoldedPhysics &&
-          chassisMounted &&
           articulatedSpecs.map((panelSpec) => (
             <BreakawayPanelBody
               key={`${vehicleId}_${panelSpec.nodeName}_${gene}_${panelEpoch}_${repairNonce}`}
               spec={panelSpec}
-              vehicleRef={vehicleRef}
+              chassisBodyRef={chassisBodyRef}
               spawnPos={position}
               spawnQuat={spawnQuat}
               doorsOpen={doorsOpen}

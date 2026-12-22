@@ -119,12 +119,9 @@ test("All 17 CAR_PRESETS use pure KHR_implicit_shapes + KHR triggers, hollow cab
       }
     }
 
-    // Verify ShapeCastWheel static equilibrium: mountY - (travel - sag) === radius
+    // Verify ShapeCastWheel mount sits at 35% static sag above wheel hub: mountY - 0.65 * travel === radius
     for (const w of bundle.wheels) {
-      const omegaN = 2 * Math.PI * 2.15;
-      const approxCornerMass = w.springK / (omegaN * omegaN);
-      const sag = Math.min(w.travel * 0.7, (approxCornerMass * 9.81) / w.springK);
-      const restedWheelCenterY = w.position[1] - (w.travel - sag);
+      const restedWheelCenterY = w.position[1] - w.travel * 0.65;
       assert.ok(
         Math.abs(restedWheelCenterY - w.radius) < 1e-3,
         `${preset.id}:${w.nodeName} static rested wheel center (${restedWheelCenterY}) !== radius (${w.radius})`,
@@ -161,9 +158,24 @@ test("Rapier WASM: KHR_implicit_shapes panels stay locked under hard driving and
 
   const pickupGene = makeCarGene("pickup");
   const bundle = compileOrigamiCar(pickupGene);
-  const chassisSpec = bundle.bodies[0];
   const chassisRb = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(0, 1, 0));
-  world.createCollider(RAPIER.ColliderDesc.cuboid(0.8, 0.2, 2.0).setMass(chassisSpec.massKg), chassisRb);
+  for (const col of bundle.bodies[0].colliders) {
+    if (col.shape.type === "box") {
+      world.createCollider(
+        RAPIER.ColliderDesc.cuboid(col.shape.size[0] * 0.5, col.shape.size[1] * 0.5, col.shape.size[2] * 0.5)
+          .setTranslation(col.localPosition[0], col.localPosition[1], col.localPosition[2])
+          .setRotation({
+            x: col.localQuaternion[0],
+            y: col.localQuaternion[1],
+            z: col.localQuaternion[2],
+            w: col.localQuaternion[3],
+          })
+          .setDensity(col.density ?? 500),
+        chassisRb,
+      );
+    }
+  }
+  assert.ok(chassisRb.mass() > 500, `Rapier derived chassis mass (${chassisRb.mass()}) from collider densities`);
 
   const panelRecords = [];
   for (const pSpec of bundle.bodies.slice(1)) {
@@ -188,7 +200,7 @@ test("Rapier WASM: KHR_implicit_shapes panels stay locked under hard driving and
         z: col.localQuaternion[2],
         w: col.localQuaternion[3],
       })
-      .setMass(pSpec.massKg)
+      .setDensity(col.density ?? 500)
       .setCollisionGroups((0x0002 << 16) | 0x0001);
     world.createCollider(colDesc, rb);
 
@@ -203,14 +215,24 @@ test("Rapier WASM: KHR_implicit_shapes panels stay locked under hard driving and
       z: pSpec.joint.anchorChild[2],
     };
     const idRot = { x: 0, y: 0, z: 0, w: 1 };
-    const fixedJoint = world.createImpulseJoint(
-      RAPIER.JointData.fixed(anchorA, idRot, anchorB, idRot),
-      chassisRb,
-      rb,
-      true,
-    );
-    fixedJoint.setContactsEnabled(false);
-    panelRecords.push({ pSpec, rb, joint: fixedJoint, anchorA, anchorB });
+    const joint =
+      pSpec.joint.kind === "revolute"
+        ? world.createImpulseJoint(
+            RAPIER.JointData.revolute(anchorA, anchorB, {
+              x: pSpec.joint.axis[0],
+              y: pSpec.joint.axis[1],
+              z: pSpec.joint.axis[2],
+            }),
+            chassisRb,
+            rb,
+            true,
+          )
+        : world.createImpulseJoint(RAPIER.JointData.fixed(anchorA, idRot, anchorB, idRot), chassisRb, rb, true);
+    joint.setContactsEnabled(false);
+    if (pSpec.joint.kind === "revolute") {
+      joint.setLimits(0, 0);
+    }
+    panelRecords.push({ pSpec, rb, joint, anchorA, anchorB });
   }
 
   for (let step = 0; step < 90; step++) {

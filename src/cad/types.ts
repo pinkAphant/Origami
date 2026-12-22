@@ -82,6 +82,8 @@ export interface OrigamiColliderPart {
   readonly shape: KhrColliderGeometry;
   readonly localPosition: Vec3;
   readonly localQuaternion: Quat;
+  /** Solid collider density in kg/m^3; Rapier integrates mass, CoM, and inertia natively. */
+  readonly density?: number;
   readonly friction: number;
   readonly restitution: number;
   readonly frictionCombine?: KhrCombineMode;
@@ -113,7 +115,6 @@ export interface OrigamiJointSpec {
 export interface OrigamiRigidBodySpec {
   readonly nodeName: string;
   readonly role: string;
-  readonly massKg: number;
   readonly localPosition: Vec3;
   readonly localQuaternion: Quat;
   readonly object: THREE.Object3D;
@@ -165,8 +166,6 @@ export interface OrigamiVehicleBundle {
   readonly wheels: readonly OrigamiWheelAnchor[];
   readonly thrusters: readonly OrigamiThrusterAnchor[];
   readonly sockets: Readonly<Record<string, OrigamiSocket>>;
-  readonly totalMassKg: number;
-  readonly centerOfMass: Vec3;
   readonly carConfig: Partial<CarConfigType>;
   readonly droneConfig?: Partial<DroneConfigType>;
   dispose: () => void;

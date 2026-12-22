@@ -37,7 +37,6 @@ export interface CompileCarOptions {
 }
 
 const ID_QUAT: Quat = [0, 0, 0, 1];
-const GRAVITY_MPS2 = 9.81;
 
 /**
  * `KHR_physics_rigid_bodies` collisionFilter preventing adjacent 0 mm breakaway sheet-metal panels
@@ -73,28 +72,26 @@ interface ArchetypeProportions {
   readonly isPickupBed: boolean;
   readonly isThreeBoxTrunk: boolean;
   readonly isFastback: boolean;
-  readonly baseMassKg: number;
-  readonly baseHp: number;
 }
 
 function getProportions(arch: CarArchetypeId): ArchetypeProportions {
   switch (arch) {
     case "fastback":
-      return { hoodFrac: 0.31, cabFrac: 0.44, rearFrac: 0.25, beltAboveFloorM: 0.44, isPickupBed: false, isThreeBoxTrunk: false, isFastback: true, baseMassKg: 1320, baseHp: 420 };
+      return { hoodFrac: 0.31, cabFrac: 0.44, rearFrac: 0.25, beltAboveFloorM: 0.44, isPickupBed: false, isThreeBoxTrunk: false, isFastback: true };
     case "coupe":
-      return { hoodFrac: 0.34, cabFrac: 0.38, rearFrac: 0.28, beltAboveFloorM: 0.45, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false, baseMassKg: 1290, baseHp: 395 };
+      return { hoodFrac: 0.34, cabFrac: 0.38, rearFrac: 0.28, beltAboveFloorM: 0.45, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false };
     case "sedan":
-      return { hoodFrac: 0.29, cabFrac: 0.45, rearFrac: 0.26, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false, baseMassKg: 1420, baseHp: 350 };
+      return { hoodFrac: 0.29, cabFrac: 0.45, rearFrac: 0.26, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false };
     case "hatchback":
-      return { hoodFrac: 0.27, cabFrac: 0.56, rearFrac: 0.17, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1180, baseHp: 330 };
+      return { hoodFrac: 0.27, cabFrac: 0.56, rearFrac: 0.17, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false };
     case "wagon":
-      return { hoodFrac: 0.27, cabFrac: 0.63, rearFrac: 0.1, beltAboveFloorM: 0.49, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1490, baseHp: 360 };
+      return { hoodFrac: 0.27, cabFrac: 0.63, rearFrac: 0.1, beltAboveFloorM: 0.49, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false };
     case "pickup":
-      return { hoodFrac: 0.17, cabFrac: 0.35, rearFrac: 0.48, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1080, baseHp: 280 };
+      return { hoodFrac: 0.17, cabFrac: 0.35, rearFrac: 0.48, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false };
     case "van":
-      return { hoodFrac: 0.14, cabFrac: 0.78, rearFrac: 0.08, beltAboveFloorM: 0.56, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1740, baseHp: 340 };
+      return { hoodFrac: 0.14, cabFrac: 0.78, rearFrac: 0.08, beltAboveFloorM: 0.56, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false };
     case "utility":
-      return { hoodFrac: 0.26, cabFrac: 0.42, rearFrac: 0.32, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1560, baseHp: 380 };
+      return { hoodFrac: 0.26, cabFrac: 0.42, rearFrac: 0.32, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false };
   }
 }
 
@@ -301,7 +298,7 @@ export function compileOrigamiCar(
 
   const wheelR = spec.wheelRadiusM;
   const wheelW = Number((wheelR * 0.66).toFixed(3));
-  const travel = Number((0.18 + spec.rideLiftM * 0.65).toFixed(3));
+  const travel = Number((0.42 + spec.rideLiftM * 0.45).toFixed(3));
 
   const floorY = Number((Math.max(0.2, wheelR * 0.66) + spec.rideLiftM).toFixed(3));
   const beltY = Number((floorY + prop.beltAboveFloorM).toFixed(3));
@@ -399,6 +396,11 @@ export function compileOrigamiCar(
       "chassis_floor_box",
       [floorWidth, floorT, floorSpanZ],
       [0, floorY + floorT * 0.5, floorCenterZ],
+      ID_QUAT,
+      0.65,
+      0.08,
+      undefined,
+      1400,
     ),
   );
 
@@ -734,12 +736,10 @@ export function compileOrigamiCar(
     ),
   ];
 
-  const chassisMassKg = Math.round(prop.baseMassKg * (L / 4.2) * (W / 1.8) * 0.78);
   const bodies: OrigamiRigidBodySpec[] = [
     {
       nodeName: "Chassis",
       role: "chassis",
-      massKg: chassisMassKg,
       localPosition: [0, 0, 0],
       localQuaternion: ID_QUAT,
       object: chassis,
@@ -751,7 +751,6 @@ export function compileOrigamiCar(
   const addArticulatedPanel = (cfg: {
     nodeName: string;
     role: string;
-    massKg: number;
     pivot: Vec3;
     unfoldQuat?: THREE.Quaternion;
     meshGeo: THREE.BufferGeometry;
@@ -796,7 +795,6 @@ export function compileOrigamiCar(
     bodies.push({
       nodeName: cfg.nodeName,
       role: cfg.role,
-      massKg: cfg.massKg,
       localPosition: cfg.pivot,
       localQuaternion: q,
       object: group,
@@ -841,7 +839,6 @@ export function compileOrigamiCar(
   addArticulatedPanel({
     nodeName: "hood",
     role: "hood",
-    massKg: 24,
     pivot: hoodPivot,
     unfoldQuat: hoodQuat,
     meshGeo: hoodGeo,
@@ -877,7 +874,6 @@ export function compileOrigamiCar(
     addArticulatedPanel({
       nodeName,
       role: nodeName,
-      massKg: 28,
       pivot: doorPivot,
       unfoldQuat: doorQuat,
       meshGeo: doorGeo,
@@ -920,7 +916,6 @@ export function compileOrigamiCar(
     addArticulatedPanel({
       nodeName: "rear_gate",
       role: "rear_gate",
-      massKg: 20,
       pivot: tgPivot,
       unfoldQuat: tgQuat,
       meshGeo: tgGeo,
@@ -951,7 +946,6 @@ export function compileOrigamiCar(
     addArticulatedPanel({
       nodeName: "rear_gate",
       role: "rear_gate",
-      massKg: 22,
       pivot: trunkPivot,
       unfoldQuat: trunkQuat,
       meshGeo: trunkGeo,
@@ -996,7 +990,6 @@ export function compileOrigamiCar(
     addArticulatedPanel({
       nodeName: "rear_gate",
       role: "rear_gate",
-      massKg: 26,
       pivot: hatchPivot,
       unfoldQuat: hatchQuat,
       meshGeo: hatchMetalGeo,
@@ -1021,7 +1014,6 @@ export function compileOrigamiCar(
   addArticulatedPanel({
     nodeName: "bumper_front",
     role: "bumper_front",
-    massKg: 18,
     pivot: [0, floorY + 0.06, zFront + 0.055],
     meshGeo: makeChamferBox(bumperSize, 0.024),
     mat: trimMat,
@@ -1044,7 +1036,6 @@ export function compileOrigamiCar(
   addArticulatedPanel({
     nodeName: "bumper_rear",
     role: "bumper_rear",
-    massKg: 18,
     pivot: [0, floorY + 0.06, zRear - 0.055],
     meshGeo: makeChamferBox(bumperSize, 0.024),
     mat: trimMat,
@@ -1065,29 +1056,13 @@ export function compileOrigamiCar(
     breakImpulseNs: 6800,
   });
 
-  // 7. Composite Mass, Center of Mass, and Static-Equilibrium ShapeCastWheel Mounts
-  let totalMassKg = 0;
-  let comX = 0, comY = 0, comZ = 0;
-  for (const b of bodies) {
-    totalMassKg += b.massKg;
-    comX += b.localPosition[0] * b.massKg;
-    comY += (b.localPosition[1] || floorY + 0.28) * b.massKg;
-    comZ += b.localPosition[2] * b.massKg;
-  }
-  const centerOfMass: Vec3 = [
-    Number((comX / totalMassKg).toFixed(4)),
-    Number((comY / totalMassKg).toFixed(4)),
-    Number((comZ / totalMassKg).toFixed(4)),
-  ];
-
-  const wb = Math.max(0.5, zFrontAxle - zRearAxle);
-  const frontMassRatio = THREE.MathUtils.clamp((centerOfMass[2] - zRearAxle) / wb, 0.35, 0.65);
-  const frontCornerMass = totalMassKg * frontMassRatio * 0.5;
-  const rearCornerMass = totalMassKg * (1 - frontMassRatio) * 0.5;
-
-  const frontDriveW = spec.drivetrain === "fwd" ? 1.0 : spec.drivetrain === "rwd" ? 0.0 : 0.45;
-  const rearDriveW = spec.drivetrain === "rwd" ? 1.0 : spec.drivetrain === "fwd" ? 0.0 : 0.55;
+  // 7. Stock `@pinkaphant/ecctrl` ShapeCastWheel presets (matching `EcctrlWrapper.tsx`, zero manual mass calculus)
+  const frontDriveW = spec.drivetrain === "fwd" ? 1.0 : spec.drivetrain === "rwd" ? 0.0 : 1.0;
+  const rearDriveW = spec.drivetrain === "rwd" ? 1.0 : spec.drivetrain === "fwd" ? 0.0 : 2.0;
   const trackHalfX = Number((halfW - wheelW * 0.52).toFixed(3));
+  const springK = spec.rideLiftM >= 0.12 ? 32000 : 28000;
+  const dampingC = spec.rideLiftM >= 0.12 ? 3600 : 3200;
+  const mountY = Number((wheelR + travel * 0.65).toFixed(4));
 
   const wheelDefs: { name: string; side: 1 | -1; z: number; isFront: boolean }[] = [
     { name: "Wheel_FL", side: 1, z: zFrontAxle, isFront: true },
@@ -1096,16 +1071,8 @@ export function compileOrigamiCar(
     { name: "Wheel_RR", side: -1, z: zRearAxle, isFront: false },
   ];
 
-  const omegaN = 2 * Math.PI * 2.15;
-  const zeta = 0.44;
   const wheels: OrigamiWheelAnchor[] = wheelDefs.map((wd) => {
-    const cMass = wd.isFront ? frontCornerMass : rearCornerMass;
-    const springK = Math.round(cMass * omegaN * omegaN);
-    const dampingC = Math.round(2 * zeta * Math.sqrt(springK * cMass));
     const driveW = wd.isFront ? frontDriveW : rearDriveW;
-
-    const staticSag = Math.min(travel * 0.7, (cMass * GRAVITY_MPS2) / Math.max(1, springK));
-    const mountY = Number((wheelR + travel - staticSag).toFixed(4));
 
     const visual = buildWheelPuck(
       {
@@ -1145,43 +1112,25 @@ export function compileOrigamiCar(
       driveTorqueWeight: driveW,
       springK,
       dampingC,
-      maxBrakeTorque: Math.round(cMass * GRAVITY_MPS2 * wheelR * (wd.isFront ? 1.55 : 1.05)),
-      tireGripFactor: spec.archetype === "utility" || spec.archetype === "hatchback" ? 1.32 : 1.25,
+      maxBrakeTorque: wd.isFront ? 2600 : 1800,
+      tireGripFactor: 1.3,
       visual,
     };
   });
 
-  const hp = options.horsepowerOverride ?? Math.max(prop.baseHp, Math.round((totalMassKg / 1000) * 265));
   const carConfig = {
-    engineHorsepower: hp,
-    engineMaxRPM: 6800,
-    shiftUpRPM: 5900,
-    shiftDownRPM: 2500,
+    engineHorsepower: options.horsepowerOverride ?? 580,
+    engineMaxRPM: 6000,
+    shiftUpRPM: 5200,
+    shiftDownRPM: 2200,
     shiftCooldown: 0.35,
-    gearRatios: [3.48, 2.22, 1.56, 1.18, 0.94],
-    finalDriveRatio: 3.72,
+    gearRatios: [3.2, 2.1, 1.45, 1.0, 0.82],
+    finalDriveRatio: 3.4,
     transmissionMode: "auto" as const,
-    maxSteerAngle: 0.58,
-    steerRate: 5.4,
-    reverseTorqueScale: 0.95,
-    reverseRPMScale: 0.42,
-    engineTorqueCurveData: {
-      points: [
-        { x: 0, y: 0.72, r_out: 0.6 },
-        { x: 0.52, y: 1.0, r_in: 0, r_out: 0 },
-        { x: 0.88, y: 0.84, r_in: -0.3, r_out: -0.8 },
-        { x: 1.0, y: 0.28, r_in: -1.2 },
-      ],
-      samples: 64,
-    },
-    steerAngleCurveData: {
-      points: [
-        { x: 0, y: 1.0, r_out: 0 },
-        { x: 0.22, y: 1.0, r_in: 0, r_out: 0 },
-        { x: 1.0, y: 0.42, r_in: 0 },
-      ],
-      samples: 50,
-    },
+    maxSteerAngle: Math.PI / 6,
+    steerRate: Math.PI * 2,
+    reverseTorqueScale: 1,
+    reverseRPMScale: 0.5,
   };
 
   scene.updateMatrixWorld(true);
@@ -1198,8 +1147,6 @@ export function compileOrigamiCar(
     wheels,
     thrusters: [],
     sockets,
-    totalMassKg,
-    centerOfMass,
     carConfig,
     dispose: () => {
       for (const g of geometries) g.dispose();

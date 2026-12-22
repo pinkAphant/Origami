@@ -40,6 +40,7 @@ export function makeBoxColliderPart(
   friction = 0.65,
   restitution = 0.08,
   collisionFilter?: KhrCollisionFilter,
+  density = 500,
 ): OrigamiColliderPart {
   return {
     name,
@@ -49,6 +50,7 @@ export function makeBoxColliderPart(
     },
     localPosition,
     localQuaternion,
+    density,
     friction,
     restitution,
     ...(collisionFilter ? { collisionFilter } : {}),
@@ -152,6 +154,7 @@ export function makeSheetBoxColliderPart(
   friction = 0.6,
   restitution = 0.08,
   collisionFilter?: KhrCollisionFilter,
+  density = 500,
 ): OrigamiColliderPart {
   const a0 = new THREE.Vector3(railA[0][0], railA[0][1], railA[0][2]);
   const a1 = new THREE.Vector3(railA[1][0], railA[1][1], railA[1][2]);
@@ -188,6 +191,7 @@ export function makeSheetBoxColliderPart(
     friction,
     restitution,
     collisionFilter,
+    density,
   );
 }
 
@@ -346,7 +350,6 @@ export async function exportOrigamiVehicleGlb(bundle: OrigamiVehicleBundle): Pro
         nodeName: body.nodeName,
         motion: {
           isKinematic: false,
-          mass: body.massKg,
         },
         ...(body.joint
           ? {
@@ -476,8 +479,6 @@ export async function exportOrigamiVehicleGlb(bundle: OrigamiVehicleBundle): Pro
           gene: bundle.gene,
           geneHex: bundle.geneHex,
           archetype: bundle.archetype,
-          totalMassKg: bundle.totalMassKg,
-          centerOfMass: bundle.centerOfMass,
         },
         ecctrl: {
           chassisNode: "Chassis",
