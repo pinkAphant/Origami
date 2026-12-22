@@ -259,7 +259,7 @@ declare module "@khr3/c12" {
     options?: HouseBlueprintOptions,
   ): Building;
   export function applyBlueprint(index: PlacementIndex, pieces: readonly PlacedPiece[]): BlueprintResult;
-  export function resolveConditionalPieces(pieces: readonly PlacedPiece[]): PlacedPiece[];
+  export function resolveConditionalPieces(index: PlacementIndex): PlacedPiece[];
   export function structuralInstanceBatches(pieces: readonly PlacedPiece[]): InstanceBatch[];
   export function c12ToMeters(v: ExactVec3): [number, number, number];
   export function yawToFloat(yaw: number): number;

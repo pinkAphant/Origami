@@ -459,7 +459,7 @@ export function OrigamiProvingGround({ cubeFoldProgress = 1 }: OrigamiProvingGro
     applyBlueprint(placementIndex, workshop.pieces);
     const allPieces = [
       ...placementIndex.pieces,
-      ...resolveConditionalPieces(placementIndex.pieces),
+      ...resolveConditionalPieces(placementIndex),
     ];
     const batches = structuralInstanceBatches(allPieces);
     const c12Batches = batches.map((batch) => {
