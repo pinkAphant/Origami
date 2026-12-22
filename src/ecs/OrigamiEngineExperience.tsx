@@ -2,8 +2,9 @@ import * as THREE from "three";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CameraControls, Grid, KeyboardControls, useKeyboardControls } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
-import { Physics } from "@react-three/rapier";
+import { Physics, useRapier } from "@react-three/rapier";
 import { Ecctrl, type EcctrlHandle } from "@pinkaphant/ecctrl";
+import { TimeControl } from "@pinkaphant/ecctrl/time";
 import type { World } from "koota";
 import { CAR_PRESETS } from "../cars/index.ts";
 import {
@@ -378,6 +379,14 @@ function InnerControllerLoop({
   );
 }
 
+function RapierSolverTuning() {
+  const { world } = useRapier();
+  useEffect(() => {
+    world.numSolverIterations = 8;
+  }, [world]);
+  return null;
+}
+
 export function OrigamiEngineExperience(props: OrigamiEngineExperienceProps) {
   return (
     <>
@@ -406,7 +415,9 @@ export function OrigamiEngineExperience(props: OrigamiEngineExperienceProps) {
         sectionColor="#8695ab"
       />
 
-      <Physics timeStep="vary" debug={props.physicsDebug ?? false} gravity={[0, -9.81, 0]}>
+      <Physics paused timeStep="vary" debug={props.physicsDebug ?? false} gravity={[0, -9.81, 0]}>
+        <RapierSolverTuning />
+        <TimeControl maxDelta={1 / 30} />
         <KeyboardControls map={ORIGAMI_KEYBOARD_MAP}>
           <InnerControllerLoop {...props} />
         </KeyboardControls>

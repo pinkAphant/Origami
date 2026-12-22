@@ -66,21 +66,21 @@ interface ArchetypeProportions {
 function getProportions(arch: CarArchetypeId): ArchetypeProportions {
   switch (arch) {
     case "fastback":
-      return { hoodFrac: 0.31, cabFrac: 0.44, rearFrac: 0.25, beltAboveFloorM: 0.44, isPickupBed: false, isThreeBoxTrunk: false, isFastback: true, baseMassKg: 1320, baseHp: 310 };
+      return { hoodFrac: 0.31, cabFrac: 0.44, rearFrac: 0.25, beltAboveFloorM: 0.44, isPickupBed: false, isThreeBoxTrunk: false, isFastback: true, baseMassKg: 1320, baseHp: 420 };
     case "coupe":
-      return { hoodFrac: 0.34, cabFrac: 0.38, rearFrac: 0.28, beltAboveFloorM: 0.45, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false, baseMassKg: 1290, baseHp: 285 };
+      return { hoodFrac: 0.34, cabFrac: 0.38, rearFrac: 0.28, beltAboveFloorM: 0.45, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false, baseMassKg: 1290, baseHp: 395 };
     case "sedan":
-      return { hoodFrac: 0.29, cabFrac: 0.45, rearFrac: 0.26, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false, baseMassKg: 1420, baseHp: 240 };
+      return { hoodFrac: 0.29, cabFrac: 0.45, rearFrac: 0.26, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: true, isFastback: false, baseMassKg: 1420, baseHp: 350 };
     case "hatchback":
-      return { hoodFrac: 0.27, cabFrac: 0.56, rearFrac: 0.17, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1180, baseHp: 230 };
+      return { hoodFrac: 0.27, cabFrac: 0.56, rearFrac: 0.17, beltAboveFloorM: 0.48, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1180, baseHp: 330 };
     case "wagon":
-      return { hoodFrac: 0.27, cabFrac: 0.63, rearFrac: 0.1, beltAboveFloorM: 0.49, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1490, baseHp: 245 };
+      return { hoodFrac: 0.27, cabFrac: 0.63, rearFrac: 0.1, beltAboveFloorM: 0.49, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1490, baseHp: 360 };
     case "pickup":
-      return { hoodFrac: 0.17, cabFrac: 0.35, rearFrac: 0.48, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1080, baseHp: 165 };
+      return { hoodFrac: 0.17, cabFrac: 0.35, rearFrac: 0.48, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1080, baseHp: 280 };
     case "van":
-      return { hoodFrac: 0.14, cabFrac: 0.78, rearFrac: 0.08, beltAboveFloorM: 0.56, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1740, baseHp: 210 };
+      return { hoodFrac: 0.14, cabFrac: 0.78, rearFrac: 0.08, beltAboveFloorM: 0.56, isPickupBed: false, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1740, baseHp: 340 };
     case "utility":
-      return { hoodFrac: 0.26, cabFrac: 0.42, rearFrac: 0.32, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1560, baseHp: 260 };
+      return { hoodFrac: 0.26, cabFrac: 0.42, rearFrac: 0.32, beltAboveFloorM: 0.52, isPickupBed: true, isThreeBoxTrunk: false, isFastback: false, baseMassKg: 1560, baseHp: 380 };
   }
 }
 
@@ -784,8 +784,10 @@ export function compileOrigamiCar(
     jointKind: "revolute",
     axis: [1, 0, 0],
     limits: [-0.95, 0],
-    breakImpulseNs: 2400,
-    latchImpulseNs: 950,
+    stiffness: 620,
+    damping: 62,
+    breakImpulseNs: 7200,
+    latchImpulseNs: 3500,
   });
 
   // 6b. Articulated Flush Doors (`zDoorFront === zCowl` -> `zDoorRear`, sitting cleanly on `sillTopY`)
@@ -805,7 +807,8 @@ export function compileOrigamiCar(
       ],
       [-side * wallT, 0, 0],
     );
-    const doorQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), side * unfold * 1.48);
+    // Outward swing around +Y: negative angle swings +X left door toward +X; positive swings -X right door toward -X
+    const doorQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -side * unfold * 1.48);
     addArticulatedPanel({
       nodeName,
       role: nodeName,
@@ -816,14 +819,16 @@ export function compileOrigamiCar(
       mat: bodyMat(nodeName),
       jointKind: "revolute",
       axis: [0, 1, 0],
-      limits: side > 0 ? [0, 1.18] : [-1.18, 0],
-      breakImpulseNs: 2600,
-      latchImpulseNs: 900,
+      limits: side > 0 ? [-1.18, 0] : [0, 1.18],
+      stiffness: 620,
+      damping: 62,
+      breakImpulseNs: 7600,
+      latchImpulseNs: 3600,
     });
   }
 
   // 6c. Articulated Rear Gate:
-  // - Pickup / Utility: drop-down tailgate
+  // - Pickup / Utility: drop-down tailgate (swings rearward/down around +X via negative angle)
   // - 3-box Sedan / Coupe: hinged horizontal trunk decklid (`zCabRear -> zRear`)
   // - Fastback / Hatchback / Wagon / Van: liftback hatch with glazed rear window
   if (prop.isPickupBed) {
@@ -840,7 +845,7 @@ export function compileOrigamiCar(
       ],
       [0, 0, wallT],
     );
-    const tgQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), unfold * (Math.PI * 0.5));
+    const tgQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -unfold * (Math.PI * 0.5));
     addArticulatedPanel({
       nodeName: "rear_gate",
       role: "rear_gate",
@@ -851,9 +856,11 @@ export function compileOrigamiCar(
       mat: bodyMat("rear_gate"),
       jointKind: "revolute",
       axis: [1, 0, 0],
-      limits: [0, 1.57],
-      breakImpulseNs: 2100,
-      latchImpulseNs: 800,
+      limits: [-1.57, 0],
+      stiffness: 620,
+      damping: 62,
+      breakImpulseNs: 6800,
+      latchImpulseNs: 3400,
     });
   } else if (prop.isThreeBoxTrunk) {
     const trunkPivot: Vec3 = [0, beltY, zCabRear];
@@ -880,8 +887,10 @@ export function compileOrigamiCar(
       jointKind: "revolute",
       axis: [1, 0, 0],
       limits: [0, 1.05],
-      breakImpulseNs: 2200,
-      latchImpulseNs: 850,
+      stiffness: 620,
+      damping: 62,
+      breakImpulseNs: 7000,
+      latchImpulseNs: 3400,
     });
   } else {
     const hatchPivot: Vec3 = [0, roofY, zRoofRear];
@@ -926,8 +935,10 @@ export function compileOrigamiCar(
       jointKind: "revolute",
       axis: [1, 0, 0],
       limits: [0, 1.08],
-      breakImpulseNs: 2300,
-      latchImpulseNs: 850,
+      stiffness: 620,
+      damping: 62,
+      breakImpulseNs: 7200,
+      latchImpulseNs: 3500,
     });
   }
 
@@ -942,7 +953,7 @@ export function compileOrigamiCar(
     jointKind: "fixed",
     axis: [1, 0, 0],
     limits: null,
-    breakImpulseNs: 1900,
+    breakImpulseNs: 6800,
   });
   addArticulatedPanel({
     nodeName: "bumper_rear",
@@ -954,7 +965,7 @@ export function compileOrigamiCar(
     jointKind: "fixed",
     axis: [1, 0, 0],
     limits: null,
-    breakImpulseNs: 1900,
+    breakImpulseNs: 6800,
   });
 
   // 7. Composite Mass, Center of Mass, and Static-Equilibrium ShapeCastWheel Mounts
@@ -1044,19 +1055,20 @@ export function compileOrigamiCar(
     };
   });
 
-  const hp = options.horsepowerOverride ?? Math.max(prop.baseHp, Math.round((totalMassKg / 1000) * 195));
+  const hp = options.horsepowerOverride ?? Math.max(prop.baseHp, Math.round((totalMassKg / 1000) * 265));
   const carConfig = {
     engineHorsepower: hp,
     engineMaxRPM: 6800,
     shiftUpRPM: 5900,
     shiftDownRPM: 2500,
+    shiftCooldown: 0.35,
     gearRatios: [3.48, 2.22, 1.56, 1.18, 0.94],
     finalDriveRatio: 3.72,
     transmissionMode: "auto" as const,
     maxSteerAngle: 0.58,
-    steerRate: 5.2,
+    steerRate: 5.4,
     reverseTorqueScale: 0.95,
-    reverseRPMScale: 0.38,
+    reverseRPMScale: 0.42,
     engineTorqueCurveData: {
       points: [
         { x: 0, y: 0.72, r_out: 0.6 },
@@ -1065,6 +1077,14 @@ export function compileOrigamiCar(
         { x: 1.0, y: 0.28, r_in: -1.2 },
       ],
       samples: 64,
+    },
+    steerAngleCurveData: {
+      points: [
+        { x: 0, y: 1.0, r_out: 0 },
+        { x: 0.22, y: 1.0, r_in: 0, r_out: 0 },
+        { x: 1.0, y: 0.42, r_in: 0 },
+      ],
+      samples: 50,
     },
   };
 
